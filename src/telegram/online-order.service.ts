@@ -115,6 +115,8 @@ export interface OnlineOrderDetails extends OnlineOrderListItem {
   handledBy: string | null;
   /** NEW: the customer already in the system with this phone; later: the linked customer */
   customer: { id: string; fullName: string } | null;
+  /** Confirmed rental request: the booking it became */
+  rentalId: string | null;
   items: OnlineOrderItemView[];
   currentTotal: string;
   /** NEW only: the employee's warehouses and whether each can fill the request */
@@ -304,9 +306,10 @@ export class OnlineOrderService {
       isRental && request.startDate && request.endDate
         ? { from: request.startDate, to: request.endDate }
         : undefined;
-    const [customer, handledBy, warehouses] = await Promise.all([
+    const [customer, handledBy, rentalId, warehouses] = await Promise.all([
       this.findCustomer(request),
       this.findStaffName(request.handledById),
+      this.findRentalId(isRental ? request.orderId : null),
       isNew
         ? this.availability(user, storeId, items, range)
         : Promise.resolve([]),
@@ -318,6 +321,7 @@ export class OnlineOrderService {
       rejectReason: request.rejectReason,
       handledBy,
       customer,
+      rentalId,
       items: items.map((i) => ({
         variantId: i.variantId,
         label: i.label,
@@ -760,6 +764,17 @@ export class OnlineOrderService {
     return customer
       ? { id: customer.id, fullName: customer.user.fullName }
       : null;
+  }
+
+  /** The booking made from a confirmed rental request (reachable through its order). */
+  private async findRentalId(orderId: string | null): Promise<string | null> {
+    if (!orderId) return null;
+    const rental = await this.prisma.rental.findUnique({
+      where: { orderId },
+      select: { id: true },
+    });
+
+    return rental?.id ?? null;
   }
 
   private async findStaffName(staffId: string | null): Promise<string | null> {

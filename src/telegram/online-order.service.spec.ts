@@ -476,6 +476,23 @@ describe('OnlineOrderService', () => {
       });
     });
 
+    it('a confirmed rental request links to its booking', async () => {
+      prisma.rental = {
+        findUnique: jest.fn().mockResolvedValue({ id: 'rental-1' }),
+      };
+      prisma.onlineOrder.findFirst.mockResolvedValue(
+        rentalRow({ status: OnlineOrderStatus.CONFIRMED, orderId: 'order-r1' }),
+      );
+
+      const details = await service.findOne(REQUEST, seller);
+
+      expect(prisma.rental.findUnique).toHaveBeenCalledWith({
+        where: { orderId: 'order-r1' },
+        select: { id: true },
+      });
+      expect(details.rentalId).toBe('rental-1');
+    });
+
     it('checks warehouses by free units on the requested dates, not by stock', async () => {
       prisma.warehouse.findMany.mockResolvedValue([
         { id: W1, name: 'Склад 1' },
