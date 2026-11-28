@@ -8,6 +8,7 @@ import { RentalCleaningService } from './rental-cleaning.service';
   controllers: [RentalController],
   providers: [RentalService, RentalAvailabilityService, RentalCleaningService],
   // The Telegram shop shows free units for a period (docs/telegram-shop/RENTAL-PLAN.md)
-  exports: [RentalAvailabilityService],
+  // …and confirms a rental request into a booking
+  exports: [RentalAvailabilityService, RentalService],
 })
 export class RentalModule {}

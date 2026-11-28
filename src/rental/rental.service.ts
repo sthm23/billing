@@ -585,7 +585,12 @@ export class RentalService {
     await tx.$queryRaw`SELECT id FROM "orders" WHERE id = ${orderId} FOR UPDATE`;
   }
 
-  async create(dto: CreateRentalDto, user: CurrentUser) {
+  /** `channel`: where the booking came from; the Telegram shop confirms its requests as ONLINE. */
+  async create(
+    dto: CreateRentalDto,
+    user: CurrentUser,
+    channel: OrderChannel = OrderChannel.POS,
+  ) {
     const storeId = await this.assertRentalStore(user);
     await this.assertWarehouse(user, storeId, dto.warehouseId);
     try {
@@ -601,7 +606,7 @@ export class RentalService {
             warehouseId: dto.warehouseId,
             cashierId: user.staff.id,
             customerId: dto.customerId,
-            channel: OrderChannel.POS,
+            channel,
             // HOLD while booked/issued: takes prepayment and extra payments (R6)
             status: OrderStatus.HOLD,
             totalAmount: booking.totalAmount,

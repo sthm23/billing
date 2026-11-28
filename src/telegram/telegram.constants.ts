@@ -115,6 +115,14 @@ export const CUSTOMER_TEXTS = {
   confirmed: (number: number, storeName: string): string =>
     `✅ Заявка №${number} принята. «${storeName}» свяжется с вами.\n\n` +
     `✅ №${number}-buyurtma qabul qilindi. «${storeName}» siz bilan bog‘lanadi.`,
+  rentalConfirmed: (
+    number: number,
+    storeName: string,
+    startDate: string,
+    endDate: string,
+  ): string =>
+    `✅ Заявка №${number} на аренду принята: ${startDate} → ${endDate}. «${storeName}» свяжется с вами.\n\n` +
+    `✅ №${number}-ijara buyurtmasi qabul qilindi: ${startDate} → ${endDate}. «${storeName}» siz bilan bog‘lanadi.`,
   rejected: (number: number, reason: string | null): string =>
     `Заявка №${number} отклонена.${reason ? ` Причина: ${reason}` : ''}\n\n` +
     `№${number}-buyurtma rad etildi.${reason ? ` Sabab: ${reason}` : ''}`,
