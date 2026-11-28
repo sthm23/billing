@@ -590,6 +590,12 @@ model OnlineOrder {
   district       String
   comment        String?
   status         OnlineOrderStatus @default(NEW)
+  /// SALE = a sale request; RENTAL = a rental booking request (docs/telegram-shop/RENTAL-PLAN.md)
+  kind           OnlineOrderKind   @default(SALE)
+  /// RENTAL only: booking dates (noon of the local date, like Rental) and days priced at request time
+  startDate      DateTime?
+  endDate        DateTime?
+  plannedDays    Int?
   /// Order created on confirmation
   orderId        String?           @unique
   /// Customer found / created on confirmation
@@ -1093,6 +1099,12 @@ enum OnlineOrderStatus {
   NEW
   CONFIRMED
   REJECTED
+}
+
+/// What an online request asks for: to buy goods or to rent them for dates
+enum OnlineOrderKind {
+  SALE
+  RENTAL
 }
 
 /// Why an employee was deactivated (Staff.deactivationReason)

@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { Prisma } from '@generated/client';
-import { OnlineOrderStatus } from '@generated/enums';
+import { OnlineOrderKind, OnlineOrderStatus } from '@generated/enums';
 import { PrismaService } from '@prisma/prisma.service';
 import { FileHelper } from '@shared/helper/file.helper';
 import {
@@ -15,10 +15,16 @@ import {
   ShopProductsQueryDto,
 } from './dto/public-shop.dto';
 import {
+  assertRentalEnabled,
   formatAmount,
+  mapVariantAttributes,
   normalizePhone,
+  pageOf,
+  productFilters,
+  VARIANT_ATTRIBUTES_SELECT,
   variantLabel,
 } from './public-shop.helpers';
+import { resolveRentalPeriod, type RentalPeriod } from './rental-period';
 import type { ShopContext } from './shop-context';
 import { TelegramBotClient } from './telegram-bot.client';
 import {
@@ -44,7 +50,13 @@ export interface ShopCategory extends Label {
 export interface ShopInfo {
   name: string;
   slug: string;
+  /** Store flags: the Mini App shows the «buy» / «rent» tabs by them */
+  salesEnabled: boolean;
+  rentalEnabled: boolean;
+  /** Categories of products for sale */
   categories: ShopCategory[];
+  /** Categories of products for rent (empty unless rental is enabled) */
+  rentalCategories: ShopCategory[];
   regions: readonly { code: string; ru: string; uz: string }[];
 }
 
@@ -100,6 +112,11 @@ export interface CreatedOnlineOrder {
   /** What the customer saw, at current prices — information only */
   total: string;
   createdAt: Date;
+  kind: OnlineOrderKind;
+  /** Rental only: local dates and priced days */
+  startDate?: string;
+  endDate?: string;
+  plannedDays?: number;
 }
 
 const LABEL_SELECT = { name: true, nameUz: true, nameEn: true } as const;
@@ -111,6 +128,20 @@ const STOCK_SELECT = {
 } as const;
 
 const SELLABLE_VARIANT = { canSell: true } as const;
+
+/** Products of the store that can be rented: not archived, at least one rentable variant with a day price. */
+export const RENTABLE_VARIANT = {
+  canRent: true,
+  rentPricePerDay: { not: null },
+} as const;
+
+export const rentableProducts = (
+  storeId: string,
+): Prisma.ProductWhereInput => ({
+  storeId,
+  isArchived: false,
+  variants: { some: RENTABLE_VARIANT },
+});
 
 const isUniqueViolation = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -135,9 +166,32 @@ export class PublicShopService {
   ) {}
 
   async getShop(shop: ShopContext): Promise<ShopInfo> {
+    const store = await this.prisma.store.findUnique({
+      where: { id: shop.storeId },
+      select: { salesEnabled: true, rentalEnabled: true },
+    });
+    const rentalEnabled = store?.rentalEnabled ?? false;
+
+    return {
+      name: shop.storeName,
+      slug: shop.slug,
+      salesEnabled: store?.salesEnabled ?? true,
+      rentalEnabled,
+      categories: await this.categoriesOf(this.visible(shop.storeId)),
+      rentalCategories: rentalEnabled
+        ? await this.categoriesOf(rentableProducts(shop.storeId))
+        : [],
+      regions: UZ_REGIONS,
+    };
+  }
+
+  /** Categories (with product counts) of the products matching `where`, by name. */
+  private async categoriesOf(
+    where: Prisma.ProductWhereInput,
+  ): Promise<ShopCategory[]> {
     const groups = await this.prisma.product.groupBy({
       by: ['categoryId'],
-      where: { ...this.visible(shop.storeId), categoryId: { not: null } },
+      where: { ...where, categoryId: { not: null } },
       _count: { _all: true },
     });
     const ids = groups.flatMap((g) => (g.categoryId ? [g.categoryId] : []));
@@ -149,14 +203,9 @@ export class PublicShopService {
       : [];
     const counts = new Map(groups.map((g) => [g.categoryId, g._count._all]));
 
-    return {
-      name: shop.storeName,
-      slug: shop.slug,
-      categories: categories
-        .map((c) => ({ ...c, count: counts.get(c.id) ?? 0 }))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ru')),
-      regions: UZ_REGIONS,
-    };
+    return categories
+      .map((c) => ({ ...c, count: counts.get(c.id) ?? 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   }
 
   async listProducts(
@@ -164,32 +213,13 @@ export class PublicShopService {
     query: ShopProductsQueryDto,
   ): Promise<ShopProductList> {
     // Query numbers arrive as strings: the global pipe returns the raw query
-    const pageSize = Math.min(
-      Math.max(Number(query.pageSize) || PUBLIC_SHOP.DEFAULT_PAGE_SIZE, 1),
-      PUBLIC_SHOP.MAX_PAGE_SIZE,
-    );
-    const currentPage = Math.max(Number(query.currentPage) || 1, 1);
-
-    const and: Prisma.ProductWhereInput[] = [this.visible(shop.storeId)];
-    const search = query.search?.trim();
-    if (search) {
-      and.push({
-        OR: [
-          { name: { contains: search, mode: 'insensitive' } },
-          { brand: { name: { contains: search, mode: 'insensitive' } } },
-        ],
-      });
-    }
-    if (query.categoryId) {
-      // A direction includes the products of its subcategories (two levels only)
-      and.push({
-        OR: [
-          { categoryId: query.categoryId },
-          { category: { parentId: query.categoryId } },
-        ],
-      });
-    }
-    const where: Prisma.ProductWhereInput = { AND: and };
+    const { pageSize, currentPage } = pageOf(query, {
+      size: PUBLIC_SHOP.DEFAULT_PAGE_SIZE,
+      max: PUBLIC_SHOP.MAX_PAGE_SIZE,
+    });
+    const where: Prisma.ProductWhereInput = {
+      AND: [this.visible(shop.storeId), ...productFilters(query)],
+    };
 
     const [total, rows] = await Promise.all([
       this.prisma.product.count({ where }),
@@ -264,19 +294,7 @@ export class PublicShopService {
             id: true,
             price: true,
             inventory: STOCK_SELECT,
-            attributes: {
-              select: {
-                value: {
-                  select: {
-                    attributeId: true,
-                    valueString: true,
-                    valueNumber: true,
-                    valueBool: true,
-                    attribute: { select: { ...LABEL_SELECT, unit: true } },
-                  },
-                },
-              },
-            },
+            attributes: VARIANT_ATTRIBUTES_SELECT,
           },
         },
       },
@@ -298,17 +316,7 @@ export class PublicShopService {
           price: variant.price,
           quantity,
           inStock: quantity > 0,
-          attributes: variant.attributes.map(({ value }) => ({
-            attributeId: value.attributeId,
-            name: value.attribute.name,
-            nameUz: value.attribute.nameUz,
-            nameEn: value.attribute.nameEn,
-            unit: value.attribute.unit,
-            value:
-              value.valueString ??
-              (value.valueNumber !== null ? Number(value.valueNumber) : null) ??
-              value.valueBool,
-          })),
+          attributes: mapVariantAttributes(variant.attributes),
         };
       }),
     };
@@ -330,6 +338,21 @@ export class PublicShopService {
     const variantIds = dto.items.map((i) => i.variantId);
     if (new Set(variantIds).size !== variantIds.length) {
       throw new BadRequestException('Each product may appear once');
+    }
+
+    // A rental request carries a period; a sale request must not (no silent ignoring)
+    const isRental = dto.kind === OnlineOrderKind.RENTAL;
+    let period: RentalPeriod | null = null;
+    if (isRental) {
+      await assertRentalEnabled(this.prisma, shop.storeId);
+      period = resolveRentalPeriod(dto.startDate, dto.endDate);
+      if (!period) {
+        throw new BadRequestException(
+          'Both startDate and endDate are required for a rental request',
+        );
+      }
+    } else if (dto.startDate || dto.endDate) {
+      throw new BadRequestException('Dates are only for a rental request');
     }
 
     const pending = await this.prisma.onlineOrder.count({
@@ -354,12 +377,15 @@ export class PublicShopService {
       where: {
         id: { in: variantIds },
         storeId: shop.storeId,
-        canSell: true,
+        ...(isRental
+          ? { canRent: true, rentPricePerDay: { not: null } }
+          : { canSell: true }),
         product: { isArchived: false },
       },
       select: {
         id: true,
         price: true,
+        rentPricePerDay: true,
         product: { select: { name: true } },
         attributes: {
           select: {
@@ -393,7 +419,10 @@ export class PublicShopService {
       return {
         variantId: item.variantId,
         quantity,
-        priceAtRequest: variant.price,
+        // Rental: the price of ONE unit for the whole period, computed here, never by the client
+        priceAtRequest: period
+          ? (variant.rentPricePerDay as Prisma.Decimal).mul(period.days)
+          : variant.price,
         label: variantLabel(variant.product.name, variant.attributes),
       };
     });
@@ -410,6 +439,14 @@ export class PublicShopService {
       region: dto.region,
       district,
       comment,
+      ...(period
+        ? {
+            kind: OnlineOrderKind.RENTAL,
+            startDate: period.range.from,
+            endDate: period.range.to,
+            plannedDays: period.days,
+          }
+        : {}),
       items: lines.map(({ variantId, quantity, priceAtRequest }) => ({
         variantId,
         quantity,
@@ -433,6 +470,7 @@ export class PublicShopService {
       comment,
       lines,
       total,
+      period,
     });
 
     return {
@@ -441,6 +479,14 @@ export class PublicShopService {
       status: OnlineOrderStatus.NEW,
       total: total.toString(),
       createdAt: created.createdAt,
+      kind: period ? OnlineOrderKind.RENTAL : OnlineOrderKind.SALE,
+      ...(period
+        ? {
+            startDate: period.startDate,
+            endDate: period.endDate,
+            plannedDays: period.days,
+          }
+        : {}),
     };
   }
 
@@ -461,6 +507,10 @@ export class PublicShopService {
     region: string;
     district: string;
     comment: string | null;
+    kind?: OnlineOrderKind;
+    startDate?: Date;
+    endDate?: Date;
+    plannedDays?: number;
     items: {
       variantId: string;
       quantity: number;
@@ -514,6 +564,7 @@ export class PublicShopService {
         priceAtRequest: Prisma.Decimal;
       }[];
       total: Prisma.Decimal;
+      period: RentalPeriod | null;
     },
   ): Promise<void> {
     if (!shop.notifyChatId) {
@@ -527,10 +578,17 @@ export class PublicShopService {
     const shown = request.lines.slice(0, PUBLIC_SHOP.MAX_MESSAGE_LINES);
     const hidden = request.lines.length - shown.length;
     const text = [
-      `🛒 Новая заявка №${number}`,
+      request.period
+        ? `👗 Новая заявка на аренду №${number}`
+        : `🛒 Новая заявка №${number}`,
       request.fullName,
       `📞 ${request.phone}`,
       `📍 ${regionName(request.region)}, ${request.district}`,
+      ...(request.period
+        ? [
+            `📅 ${request.period.startDate} → ${request.period.endDate} (${request.period.days} дн.)`,
+          ]
+        : []),
       ...(request.comment ? [`💬 ${request.comment}`] : []),
       '',
       ...shown.map(

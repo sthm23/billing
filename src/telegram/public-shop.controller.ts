@@ -14,8 +14,17 @@ import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AUTH_THROTTLE } from '@auth/auth-throttle';
 import {
   CreateOnlineOrderDto,
+  RentalCalendarQueryDto,
+  RentalPeriodQueryDto,
+  RentalProductsQueryDto,
   ShopProductsQueryDto,
 } from './dto/public-shop.dto';
+import {
+  PublicRentalService,
+  type RentalCalendar,
+  type RentalProduct,
+  type RentalProductList,
+} from './public-rental.service';
 import {
   type CreatedOnlineOrder,
   PublicShopService,
@@ -40,7 +49,10 @@ import { TelegramShopGuard } from './telegram-shop.guard';
 @SkipThrottle({ [AUTH_THROTTLE.LOGIN]: true })
 @Controller('public/tg/:slug')
 export class PublicShopController {
-  constructor(private readonly service: PublicShopService) {}
+  constructor(
+    private readonly service: PublicShopService,
+    private readonly rental: PublicRentalService,
+  ) {}
 
   @Get('shop')
   getShop(@Shop() shop: ShopContext): Promise<ShopInfo> {
@@ -61,6 +73,32 @@ export class PublicShopController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<ShopProduct> {
     return this.service.getProduct(shop, id);
+  }
+
+  @Get('rental/products')
+  listRentalProducts(
+    @Shop() shop: ShopContext,
+    @Query() query: RentalProductsQueryDto,
+  ): Promise<RentalProductList> {
+    return this.rental.listProducts(shop, query);
+  }
+
+  @Get('rental/products/:id')
+  getRentalProduct(
+    @Shop() shop: ShopContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: RentalPeriodQueryDto,
+  ): Promise<RentalProduct> {
+    return this.rental.getProduct(shop, id, query);
+  }
+
+  @Get('rental/products/:id/calendar')
+  getRentalCalendar(
+    @Shop() shop: ShopContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: RentalCalendarQueryDto,
+  ): Promise<RentalCalendar> {
+    return this.rental.getCalendar(shop, id, query);
   }
 
   @Post('orders')

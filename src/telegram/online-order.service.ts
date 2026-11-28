@@ -8,7 +8,11 @@ import {
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import type { CurrentUser } from '@auth/models/auth.model';
 import { Prisma } from '@generated/client';
-import { OnlineOrderStatus, OrderChannel } from '@generated/enums';
+import {
+  OnlineOrderKind,
+  OnlineOrderStatus,
+  OrderChannel,
+} from '@generated/enums';
 import {
   CreateOrderDto,
   CreateOrderItemDto,
@@ -19,6 +23,14 @@ import { FileHelper } from '@shared/helper/file.helper';
 import { staffWarehouseIds } from '@shared/helper/role.helper';
 import { assertWarehouseAccess } from '@shared/helper/warehouse-access.helper';
 import { UserService } from '@user/user.service';
+import { CreateRentalDto } from '../rental/dto/create-rental.dto';
+import { RentalAvailabilityService } from '../rental/rental-availability.service';
+import {
+  plannedDays,
+  rentalBoundary,
+  toLocalDate,
+} from '../rental/rental-days';
+import { RentalService } from '../rental/rental.service';
 import {
   ConfirmOnlineOrderDto,
   OnlineOrderListParams,
@@ -49,8 +61,13 @@ export interface OnlineOrderListItem {
   comment: string | null;
   createdAt: Date;
   handledAt: Date | null;
-  /** The sale order created on confirmation */
+  /** The sale order (or the rental's order) created on confirmation */
   orderId: string | null;
+  kind: OnlineOrderKind;
+  /** Rental only: local dates `YYYY-MM-DD` and priced days */
+  startDate: string | null;
+  endDate: string | null;
+  plannedDays: number | null;
   /** Number of lines */
   itemsCount: number;
   /** At the prices the customer saw — information only */
@@ -80,14 +97,14 @@ export interface OnlineOrderItemView {
   priceAtRequest: string;
   currentPrice: string;
   imageUrl: string | null;
-  /** Still for sale (not archived, sale not switched off) */
+  /** Still for sale / for rent (not archived, the mode not switched off for the variant) */
   available: boolean;
 }
 
 export interface WarehouseAvailability {
   id: string;
   name: string;
-  /** Holds every line in the requested quantity */
+  /** Holds every line in the requested quantity (rental: free on the requested dates) */
   enough: boolean;
   shortages: StockShortage[];
 }
@@ -98,6 +115,8 @@ export interface OnlineOrderDetails extends OnlineOrderListItem {
   handledBy: string | null;
   /** NEW: the customer already in the system with this phone; later: the linked customer */
   customer: { id: string; fullName: string } | null;
+  /** Confirmed rental request: the booking it became */
+  rentalId: string | null;
   items: OnlineOrderItemView[];
   currentTotal: string;
   /** NEW only: the employee's warehouses and whether each can fill the request */
@@ -108,6 +127,8 @@ export interface ConfirmedOnlineOrder {
   orderId: string;
   customerId: string;
   customerCreated: boolean;
+  /** Rental request: the booking created */
+  rentalId?: string;
   /** false: the customer could not be written to (blocked the bot, never started it) — call them */
   customerNotified: boolean;
 }
@@ -165,6 +186,8 @@ export class OnlineOrderService {
     private readonly users: UserService,
     private readonly client: TelegramBotClient,
     private readonly crypto: TokenCryptoService,
+    private readonly rentals: RentalService,
+    private readonly rentalAvailability: RentalAvailabilityService,
     @InjectPinoLogger(OnlineOrderService.name)
     private readonly logger: PinoLogger,
   ) {}
@@ -232,6 +255,8 @@ export class OnlineOrderService {
               select: {
                 price: true,
                 canSell: true,
+                canRent: true,
+                rentPricePerDay: true,
                 attributes: VARIANT_ATTRIBUTES,
                 product: {
                   select: {
@@ -252,23 +277,42 @@ export class OnlineOrderService {
     });
     if (!request) throw new NotFoundException('Request not found');
 
-    const items = request.items.map((item) => ({
-      variantId: item.variantId,
-      label: variantLabel(item.variant.product.name, item.variant.attributes),
-      quantity: item.quantity,
-      priceAtRequest: item.priceAtRequest,
-      currentPrice: item.variant.price,
-      imageUrl: item.variant.product.images[0]
-        ? FileHelper.toPublicUrl(item.variant.product.images[0].key)
-        : null,
-      available: item.variant.canSell && !item.variant.product.isArchived,
-    }));
+    const isRental = request.kind === OnlineOrderKind.RENTAL;
+    const items = request.items.map((item) => {
+      const rentPrice = item.variant.rentPricePerDay;
+
+      return {
+        variantId: item.variantId,
+        label: variantLabel(item.variant.product.name, item.variant.attributes),
+        quantity: item.quantity,
+        priceAtRequest: item.priceAtRequest,
+        // Rental: price of one unit for the whole requested period, as the request keeps it
+        currentPrice: isRental
+          ? (rentPrice ?? new Prisma.Decimal(0)).mul(request.plannedDays ?? 1)
+          : item.variant.price,
+        imageUrl: item.variant.product.images[0]
+          ? FileHelper.toPublicUrl(item.variant.product.images[0].key)
+          : null,
+        available: isRental
+          ? item.variant.canRent &&
+            rentPrice !== null &&
+            !item.variant.product.isArchived
+          : item.variant.canSell && !item.variant.product.isArchived,
+      };
+    });
 
     const isNew = request.status === OnlineOrderStatus.NEW;
-    const [customer, handledBy, warehouses] = await Promise.all([
+    const range =
+      isRental && request.startDate && request.endDate
+        ? { from: request.startDate, to: request.endDate }
+        : undefined;
+    const [customer, handledBy, rentalId, warehouses] = await Promise.all([
       this.findCustomer(request),
       this.findStaffName(request.handledById),
-      isNew ? this.availability(user, storeId, items) : Promise.resolve([]),
+      this.findRentalId(isRental ? request.orderId : null),
+      isNew
+        ? this.availability(user, storeId, items, range)
+        : Promise.resolve([]),
     ]);
 
     return {
@@ -277,6 +321,7 @@ export class OnlineOrderService {
       rejectReason: request.rejectReason,
       handledBy,
       customer,
+      rentalId,
       items: items.map((i) => ({
         variantId: i.variantId,
         label: i.label,
@@ -314,6 +359,8 @@ export class OnlineOrderService {
                 storeId: true,
                 price: true,
                 canSell: true,
+                canRent: true,
+                rentPricePerDay: true,
                 attributes: VARIANT_ATTRIBUTES,
                 product: { select: { name: true, isArchived: true } },
               },
@@ -324,6 +371,12 @@ export class OnlineOrderService {
     });
     if (!request) throw new NotFoundException('Request not found');
     if (request.status !== OnlineOrderStatus.NEW) this.alreadyHandled();
+    if (request.kind === OnlineOrderKind.RENTAL) {
+      return this.confirmRental(request, dto, user, storeId);
+    }
+    if (dto.startDate || dto.endDate) {
+      throw new BadRequestException('Dates are only for a rental request');
+    }
 
     const lines = request.items.map((item) => ({
       variantId: item.variantId,
@@ -427,6 +480,167 @@ export class OnlineOrderService {
     };
   }
 
+  /**
+   * A rental request becomes a normal booking (`Rental` BOOKED + `Order` HOLD, channel ONLINE)
+   * through `RentalService.create`: it checks the dates and the free units of the chosen
+   * warehouse itself. If the dates are busy (409 NOT_AVAILABLE) or any step fails, the request
+   * goes back to NEW — the employee may pass other `startDate` / `endDate` or reject it.
+   * Inventory is never touched (docs/features/rental.md).
+   */
+  private async confirmRental(
+    request: {
+      id: string;
+      number: number;
+      telegramUserId: string;
+      fullName: string;
+      phone: string;
+      startDate: Date | null;
+      endDate: Date | null;
+      items: {
+        variantId: string;
+        quantity: number;
+        variant: {
+          storeId: string;
+          canRent: boolean;
+          rentPricePerDay: Prisma.Decimal | null;
+          attributes: Parameters<typeof variantLabel>[1];
+          product: { name: string; isArchived: boolean };
+        };
+      }[];
+    },
+    dto: ConfirmOnlineOrderDto,
+    user: CurrentUser,
+    storeId: string,
+  ): Promise<ConfirmedOnlineOrder> {
+    const id = request.id;
+    if (!request.startDate || !request.endDate) {
+      throw new BadRequestException('The rental request has no dates');
+    }
+    if (Boolean(dto.startDate) !== Boolean(dto.endDate)) {
+      throw new BadRequestException('Both startDate and endDate are required');
+    }
+    const startDate = dto.startDate ?? toLocalDate(request.startDate);
+    const endDate = dto.endDate ?? toLocalDate(request.endDate);
+
+    const lines = request.items.map((item) => ({
+      variantId: item.variantId,
+      quantity: item.quantity,
+      label: variantLabel(item.variant.product.name, item.variant.attributes),
+      rentable:
+        item.variant.storeId === storeId &&
+        item.variant.canRent &&
+        item.variant.rentPricePerDay !== null &&
+        !item.variant.product.isArchived,
+    }));
+    const gone = lines.filter((l) => !l.rentable);
+    if (gone.length > 0) {
+      throw new BadRequestException({
+        code: ITEMS_UNAVAILABLE,
+        message: 'Some products are no longer for rent',
+        lines: gone.map((l) => ({ variantId: l.variantId, label: l.label })),
+      });
+    }
+
+    const { customerId, created } = await this.users.ensureStoreCustomer({
+      fullName: request.fullName,
+      phone: request.phone,
+      storeId,
+    });
+
+    // Take the request first: two employees pressing «Подтвердить» create one booking
+    const claimed = await this.prisma.onlineOrder.updateMany({
+      where: { id, storeId, status: OnlineOrderStatus.NEW },
+      data: {
+        status: OnlineOrderStatus.CONFIRMED,
+        handledById: user.staff.id,
+        handledAt: new Date(),
+        customerId,
+      },
+    });
+    if (claimed.count !== 1) this.alreadyHandled();
+
+    let rental: { id: string; orderId: string };
+    try {
+      // Prices come from the booking rules (rentPricePerDay × days); no discount here
+      rental = await this.rentals.create(
+        Object.assign(new CreateRentalDto(), {
+          warehouseId: dto.warehouseId,
+          customerId,
+          startDate,
+          endDate,
+          items: lines.map((l) => ({
+            variantId: l.variantId,
+            quantity: l.quantity,
+          })),
+          notes: `Заявка Telegram №${request.number}`,
+        }),
+        user,
+        OrderChannel.ONLINE,
+      );
+    } catch (error) {
+      await this.undoConfirm(id, undefined);
+      throw error;
+    }
+    const booked = {
+      orderId: rental.orderId,
+      startDate: rentalBoundary(startDate),
+      endDate: rentalBoundary(endDate),
+    };
+    try {
+      // The request keeps the dates that were actually booked
+      await this.prisma.onlineOrder.update({
+        where: { id },
+        data: {
+          orderId: booked.orderId,
+          startDate: booked.startDate,
+          endDate: booked.endDate,
+          plannedDays: plannedDays(booked.startDate, booked.endDate),
+        },
+      });
+    } catch (error) {
+      // The booking exists: do not give the request back (a second booking would follow)
+      this.logger.error(
+        {
+          onlineOrderId: id,
+          rentalId: rental.id,
+          err: error instanceof Error ? error.message : 'unknown',
+        },
+        'Rental booked but the request could not be linked to it',
+      );
+      throw error;
+    }
+
+    this.logger.info(
+      {
+        storeId,
+        onlineOrderId: id,
+        rentalId: rental.id,
+        orderId: rental.orderId,
+        staffId: user.staff.id,
+      },
+      'Online rental request confirmed',
+    );
+    const customerNotified = await this.notifyCustomer(
+      storeId,
+      request.telegramUserId,
+      (storeName) =>
+        CUSTOMER_TEXTS.rentalConfirmed(
+          request.number,
+          storeName,
+          startDate,
+          endDate,
+        ),
+    );
+
+    return {
+      orderId: rental.orderId,
+      rentalId: rental.id,
+      customerId,
+      customerCreated: created,
+      customerNotified,
+    };
+  }
+
   async reject(
     id: string,
     dto: RejectOnlineOrderDto,
@@ -492,6 +706,10 @@ export class OnlineOrderService {
     createdAt: Date;
     handledAt: Date | null;
     orderId: string | null;
+    kind: OnlineOrderKind;
+    startDate: Date | null;
+    endDate: Date | null;
+    plannedDays: number | null;
     items: { quantity: number; priceAtRequest: Prisma.Decimal }[];
   }): OnlineOrderListItem {
     return {
@@ -507,6 +725,10 @@ export class OnlineOrderService {
       createdAt: row.createdAt,
       handledAt: row.handledAt,
       orderId: row.orderId,
+      kind: row.kind,
+      startDate: row.startDate ? toLocalDate(row.startDate) : null,
+      endDate: row.endDate ? toLocalDate(row.endDate) : null,
+      plannedDays: row.plannedDays,
       itemsCount: row.items.length,
       total: sumPrices(
         row.items.map((i) => ({
@@ -544,6 +766,17 @@ export class OnlineOrderService {
       : null;
   }
 
+  /** The booking made from a confirmed rental request (reachable through its order). */
+  private async findRentalId(orderId: string | null): Promise<string | null> {
+    if (!orderId) return null;
+    const rental = await this.prisma.rental.findUnique({
+      where: { orderId },
+      select: { id: true },
+    });
+
+    return rental?.id ?? null;
+  }
+
   private async findStaffName(staffId: string | null): Promise<string | null> {
     if (!staffId) return null;
     const staff = await this.prisma.staff.findUnique({
@@ -559,6 +792,8 @@ export class OnlineOrderService {
     user: CurrentUser,
     storeId: string,
     lines: { variantId: string; label: string; quantity: number }[],
+    /** Rental request: free units on these dates instead of stock */
+    range?: { from: Date; to: Date },
   ): Promise<WarehouseAvailability[]> {
     const scope = staffWarehouseIds(user);
     const warehouses = await this.prisma.warehouse.findMany({
@@ -572,13 +807,31 @@ export class OnlineOrderService {
     });
     if (warehouses.length === 0) return [];
 
-    const rows = await this.prisma.inventory.findMany({
-      where: {
-        warehouseId: { in: warehouses.map((w) => w.id) },
-        variantId: { in: lines.map((l) => l.variantId) },
-      },
-      select: { warehouseId: true, variantId: true, quantity: true },
-    });
+    const rows = range
+      ? (
+          await Promise.all(
+            warehouses.map(async (w) =>
+              (
+                await this.rentalAvailability.getAvailability(this.prisma, {
+                  warehouseId: w.id,
+                  variantIds: lines.map((l) => l.variantId),
+                  range,
+                })
+              ).map((a) => ({
+                warehouseId: w.id,
+                variantId: a.variantId,
+                quantity: a.available,
+              })),
+            ),
+          )
+        ).flat()
+      : await this.prisma.inventory.findMany({
+          where: {
+            warehouseId: { in: warehouses.map((w) => w.id) },
+            variantId: { in: lines.map((l) => l.variantId) },
+          },
+          select: { warehouseId: true, variantId: true, quantity: true },
+        });
 
     return warehouses.map((warehouse) => {
       const stock = new Map(

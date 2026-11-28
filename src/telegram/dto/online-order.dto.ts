@@ -5,11 +5,13 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
 import { OnlineOrderStatus } from '@generated/enums';
+import { LOCAL_DATE } from '../../rental/dto/create-rental.dto';
 import { ONLINE_ORDERS } from '../telegram.constants';
 
 const trimOptional = ({ value }: { value: unknown }) => {
@@ -45,6 +47,18 @@ export class ConfirmOnlineOrderDto {
   /** The warehouse the sale order is created on: one of the employee's warehouses */
   @IsUUID()
   warehouseId!: string;
+
+  /**
+   * Rental request only: other dates than the customer asked for (both or none), when the
+   * asked ones are busy. The salon's own rental rules check them.
+   */
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: 'Date must be YYYY-MM-DD' })
+  startDate?: string;
+
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: 'Date must be YYYY-MM-DD' })
+  endDate?: string;
 }
 
 /** POST /online-orders/:id/reject */

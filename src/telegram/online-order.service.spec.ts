@@ -7,6 +7,7 @@ import {
 import type { PinoLogger } from 'nestjs-pino';
 import { Prisma } from '@generated/client';
 import {
+  OnlineOrderKind,
   OnlineOrderStatus,
   OrderChannel,
   StaffRole,
@@ -17,6 +18,8 @@ import type { CurrentUser } from '@auth/models/auth.model';
 import type { OrderService } from '@order/order.service';
 import type { PrismaService } from '@prisma/prisma.service';
 import type { UserService } from '@user/user.service';
+import type { RentalAvailabilityService } from '../rental/rental-availability.service';
+import type { RentalService } from '../rental/rental.service';
 import {
   ConfirmOnlineOrderDto,
   OnlineOrderListParams,
@@ -87,6 +90,10 @@ const requestRow = (overrides: Record<string, unknown> = {}) => ({
   district: 'Urgut',
   comment: null,
   status: OnlineOrderStatus.NEW,
+  kind: OnlineOrderKind.SALE,
+  startDate: null,
+  endDate: null,
+  plannedDays: null,
   orderId: null,
   customerId: null,
   handledById: null,
@@ -112,6 +119,8 @@ describe('OnlineOrderService', () => {
   let prisma: Record<string, any>;
   let orders: { create: jest.Mock; createOrderItems: jest.Mock };
   let users: { ensureStoreCustomer: jest.Mock };
+  let rentals: { create: jest.Mock };
+  let rentalAvailability: { getAvailability: jest.Mock };
   let client: { sendMessage: jest.Mock };
   let crypto: { decrypt: jest.Mock };
   let logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
@@ -166,6 +175,12 @@ describe('OnlineOrderService', () => {
         .fn()
         .mockResolvedValue({ customerId: 'cust-1', created: true }),
     };
+    rentals = {
+      create: jest
+        .fn()
+        .mockResolvedValue({ id: 'rental-1', orderId: 'order-r1' }),
+    };
+    rentalAvailability = { getAvailability: jest.fn().mockResolvedValue([]) };
     client = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     crypto = { decrypt: jest.fn().mockReturnValue('123456789:TOKEN') };
     logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -175,6 +190,8 @@ describe('OnlineOrderService', () => {
       users as unknown as UserService,
       client as unknown as TelegramBotClient,
       crypto as unknown as TokenCryptoService,
+      rentals as unknown as RentalService,
+      rentalAvailability as unknown as RentalAvailabilityService,
       logger as unknown as PinoLogger,
     );
   });
@@ -408,6 +425,243 @@ describe('OnlineOrderService', () => {
         orderId: 'order-1',
         handledBy: 'Продавец Иван',
         customer: { id: 'cust-1', fullName: 'Ali Valiyev' },
+      });
+    });
+  });
+
+  describe('rental request', () => {
+    // Noon to noon, as a request keeps it (Asia/Tashkent = UTC+5)
+    const FROM = new Date('2026-12-10T07:00:00Z');
+    const TO = new Date('2026-12-13T07:00:00Z');
+    const rentalRow = (overrides: Record<string, unknown> = {}) =>
+      requestRow({
+        kind: OnlineOrderKind.RENTAL,
+        startDate: FROM,
+        endDate: TO,
+        plannedDays: 3,
+        items: [
+          {
+            variantId: V1,
+            quantity: 2,
+            priceAtRequest: D('300000'),
+            variant: {
+              ...variantRow({
+                canRent: true,
+                rentPricePerDay: D('100000'),
+              }),
+              product: { name: 'Strapela', isArchived: false, images: [] },
+            },
+          },
+        ],
+        ...overrides,
+      });
+
+    beforeEach(() => {
+      prisma.onlineOrder.findFirst.mockResolvedValue(rentalRow());
+    });
+
+    it('the list and the card show kind, local dates and days; prices are per period', async () => {
+      const details = await service.findOne(REQUEST, seller);
+
+      expect(details).toMatchObject({
+        kind: OnlineOrderKind.RENTAL,
+        startDate: '2026-12-10',
+        endDate: '2026-12-13',
+        plannedDays: 3,
+      });
+      expect(details.items[0]).toMatchObject({
+        priceAtRequest: '300000',
+        currentPrice: '300000',
+        available: true,
+      });
+    });
+
+    it('a confirmed rental request links to its booking', async () => {
+      prisma.rental = {
+        findUnique: jest.fn().mockResolvedValue({ id: 'rental-1' }),
+      };
+      prisma.onlineOrder.findFirst.mockResolvedValue(
+        rentalRow({ status: OnlineOrderStatus.CONFIRMED, orderId: 'order-r1' }),
+      );
+
+      const details = await service.findOne(REQUEST, seller);
+
+      expect(prisma.rental.findUnique).toHaveBeenCalledWith({
+        where: { orderId: 'order-r1' },
+        select: { id: true },
+      });
+      expect(details.rentalId).toBe('rental-1');
+    });
+
+    it('checks warehouses by free units on the requested dates, not by stock', async () => {
+      prisma.warehouse.findMany.mockResolvedValue([
+        { id: W1, name: 'Склад 1' },
+        { id: W2, name: 'Склад 2' },
+      ]);
+      rentalAvailability.getAvailability.mockImplementation(
+        (_db: unknown, p: { warehouseId: string }) =>
+          Promise.resolve([
+            {
+              variantId: V1,
+              owned: 2,
+              available: p.warehouseId === W1 ? 2 : 1,
+            },
+          ]),
+      );
+
+      const details = await service.findOne(REQUEST, owner);
+
+      expect(rentalAvailability.getAvailability).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({
+          warehouseId: W1,
+          range: { from: FROM, to: TO },
+        }),
+      );
+      expect(prisma.inventory.findMany).not.toHaveBeenCalled();
+      expect(details.warehouses.map((w) => w.enough)).toEqual([true, false]);
+    });
+
+    it('confirms through RentalService as ONLINE, never touching the sale flow, and tells the customer the dates', async () => {
+      const result = await service.confirm(REQUEST, confirmDto(), seller);
+
+      expect(rentals.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          warehouseId: W1,
+          customerId: 'cust-1',
+          startDate: '2026-12-10',
+          endDate: '2026-12-13',
+          items: [{ variantId: V1, quantity: 2 }],
+        }),
+        seller,
+        OrderChannel.ONLINE,
+      );
+      expect(orders.create).not.toHaveBeenCalled();
+      expect(prisma.onlineOrder.update).toHaveBeenCalledWith({
+        where: { id: REQUEST },
+        data: {
+          orderId: 'order-r1',
+          startDate: FROM,
+          endDate: TO,
+          plannedDays: 3,
+        },
+      });
+      expect(result).toEqual({
+        orderId: 'order-r1',
+        rentalId: 'rental-1',
+        customerId: 'cust-1',
+        customerCreated: true,
+        customerNotified: true,
+      });
+      const text = (client.sendMessage.mock.calls[0] as string[])[2];
+      expect(text).toContain('Заявка №12 на аренду принята');
+      expect(text).toContain('2026-12-10 → 2026-12-13');
+    });
+
+    it('other dates from the employee are booked and kept on the request', async () => {
+      await service.confirm(
+        REQUEST,
+        Object.assign(confirmDto(), {
+          startDate: '2026-12-20',
+          endDate: '2026-12-22',
+        }),
+        seller,
+      );
+
+      expect(rentals.create.mock.calls[0][0]).toMatchObject({
+        startDate: '2026-12-20',
+        endDate: '2026-12-22',
+      });
+      expect(
+        (
+          prisma.onlineOrder.update.mock.calls[0][0] as {
+            data: { plannedDays: number };
+          }
+        ).data.plannedDays,
+      ).toBe(2);
+    });
+
+    it('busy dates (NOT_AVAILABLE) give the request back as NEW', async () => {
+      const busy = new ConflictException({ code: 'NOT_AVAILABLE' });
+      rentals.create.mockRejectedValue(busy);
+
+      await expect(service.confirm(REQUEST, confirmDto(), seller)).rejects.toBe(
+        busy,
+      );
+
+      expect(prisma.onlineOrder.updateMany).toHaveBeenLastCalledWith({
+        where: {
+          id: REQUEST,
+          status: OnlineOrderStatus.CONFIRMED,
+          orderId: null,
+        },
+        data: {
+          status: OnlineOrderStatus.NEW,
+          handledById: null,
+          handledAt: null,
+          customerId: null,
+        },
+      });
+      expect(client.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not give the request back once the booking exists', async () => {
+      prisma.onlineOrder.update.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        service.confirm(REQUEST, confirmDto(), seller),
+      ).rejects.toThrow('db down');
+
+      expect(prisma.onlineOrder.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses one date only, dates on a sale request and lines no longer for rent', async () => {
+      await expect(
+        service.confirm(
+          REQUEST,
+          Object.assign(confirmDto(), { startDate: '2026-12-20' }),
+          seller,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      prisma.onlineOrder.findFirst.mockResolvedValue(requestRow());
+      await expect(
+        service.confirm(
+          REQUEST,
+          Object.assign(confirmDto(), {
+            startDate: '2026-12-20',
+            endDate: '2026-12-22',
+          }),
+          seller,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      prisma.onlineOrder.findFirst.mockResolvedValue(
+        rentalRow({
+          items: [
+            {
+              variantId: V1,
+              quantity: 1,
+              variant: variantRow({ canRent: false, rentPricePerDay: null }),
+            },
+          ],
+        }),
+      );
+      await expect(
+        service.confirm(REQUEST, confirmDto(), seller),
+      ).rejects.toMatchObject({ response: { code: ITEMS_UNAVAILABLE } });
+      expect(rentals.create).not.toHaveBeenCalled();
+    });
+
+    it('an already handled request is 409', async () => {
+      prisma.onlineOrder.findFirst.mockResolvedValue(
+        rentalRow({ status: OnlineOrderStatus.CONFIRMED }),
+      );
+
+      await expect(
+        service.confirm(REQUEST, confirmDto(), seller),
+      ).rejects.toMatchObject({
+        response: { code: ONLINE_ORDER_ALREADY_HANDLED },
       });
     });
   });

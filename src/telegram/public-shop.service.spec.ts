@@ -1,7 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { PinoLogger } from 'nestjs-pino';
 import { Prisma } from '@generated/client';
-import { OnlineOrderStatus } from '@generated/enums';
+import { OnlineOrderKind, OnlineOrderStatus } from '@generated/enums';
+import { addLocalDays, todayLocalDate } from '../rental/rental-days';
 import type { PrismaService } from '@prisma/prisma.service';
 import {
   CreateOnlineOrderDto,
@@ -76,6 +77,7 @@ describe('PublicShopService', () => {
       findFirst: jest.Mock;
     };
     category: { findMany: jest.Mock };
+    store: { findUnique: jest.Mock };
     productVariant: { findMany: jest.Mock };
     onlineOrder: { count: jest.Mock; aggregate: jest.Mock; create: jest.Mock };
     $transaction: jest.Mock;
@@ -98,6 +100,11 @@ describe('PublicShopService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
       category: { findMany: jest.fn().mockResolvedValue([]) },
+      store: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ salesEnabled: true, rentalEnabled: false }),
+      },
       productVariant: { findMany: jest.fn().mockResolvedValue([]) },
       onlineOrder: {
         count: jest.fn().mockResolvedValue(0),
@@ -151,6 +158,42 @@ describe('PublicShopService', () => {
         storeId: STORE,
         isArchived: false,
         variants: { some: { canSell: true } },
+      });
+    });
+
+    it('tells which modes the store has; rental categories only when rental is on', async () => {
+      const off = await service.getShop(shop);
+
+      expect(off).toMatchObject({
+        salesEnabled: true,
+        rentalEnabled: false,
+        rentalCategories: [],
+      });
+      // sale categories only: the rental query is not even made
+      expect(prisma.product.groupBy).toHaveBeenCalledTimes(1);
+
+      prisma.store.findUnique.mockResolvedValue({
+        salesEnabled: false,
+        rentalEnabled: true,
+      });
+      prisma.product.groupBy.mockResolvedValue([
+        { categoryId: 'c1', _count: { _all: 4 } },
+      ]);
+      prisma.category.findMany.mockResolvedValue([
+        { id: 'c1', name: 'Платья', nameUz: null, nameEn: null },
+      ]);
+
+      const on = await service.getShop(shop);
+
+      expect(on.salesEnabled).toBe(false);
+      expect(on.rentalEnabled).toBe(true);
+      expect(on.rentalCategories.map((c) => [c.name, c.count])).toEqual([
+        ['Платья', 4],
+      ]);
+      expect(prisma.product.groupBy.mock.calls[2][0].where).toMatchObject({
+        storeId: STORE,
+        isArchived: false,
+        variants: { some: { canRent: true, rentPricePerDay: { not: null } } },
       });
     });
   });
@@ -418,6 +461,7 @@ describe('PublicShopService', () => {
         status: OnlineOrderStatus.NEW,
         total: '2400000',
         createdAt: new Date('2026-11-27T10:00:00Z'),
+        kind: OnlineOrderKind.SALE,
       });
 
       const [token, chat, text] = client.sendMessage.mock.calls[0] as [
@@ -433,6 +477,119 @@ describe('PublicShopService', () => {
       expect(text).toContain('Самаркандская область, Urgut');
       expect(text).toContain('Strapela 6 ×2 — 2 400 000');
       expect(text).toContain('Итого: 2 400 000 сум');
+    });
+
+    describe('rental request', () => {
+      const start = addLocalDays(todayLocalDate(), 10);
+      const end = addLocalDays(start, 3);
+      const rental = (overrides: Partial<CreateOnlineOrderDto> = {}) =>
+        orderDto({
+          kind: 'RENTAL',
+          startDate: start,
+          endDate: end,
+          ...overrides,
+        });
+
+      beforeEach(() => {
+        prisma.store.findUnique.mockResolvedValue({
+          salesEnabled: true,
+          rentalEnabled: true,
+        });
+        prisma.productVariant.findMany.mockResolvedValue([
+          { ...variantRow(V1, '1200000'), rentPricePerDay: D('100000') },
+        ]);
+      });
+
+      it('saves kind, dates and the price of one unit for the whole period', async () => {
+        const result = await service.createOrder(shop, rental());
+
+        const data = (
+          prisma.onlineOrder.create.mock.calls[0][0] as {
+            data: Record<string, unknown>;
+          }
+        ).data;
+        expect(data.kind).toBe(OnlineOrderKind.RENTAL);
+        expect(data.plannedDays).toBe(3);
+        expect(data.startDate).toBeInstanceOf(Date);
+        expect(data.endDate).toBeInstanceOf(Date);
+        expect(data.items).toEqual({
+          create: [{ variantId: V1, quantity: 2, priceAtRequest: D('300000') }],
+        });
+        expect(result).toMatchObject({
+          kind: OnlineOrderKind.RENTAL,
+          total: '600000',
+          startDate: start,
+          endDate: end,
+          plannedDays: 3,
+        });
+      });
+
+      it('looks only for rentable variants of the store', async () => {
+        await service.createOrder(shop, rental());
+
+        expect(prisma.productVariant.findMany.mock.calls[0][0].where).toEqual({
+          id: { in: [V1] },
+          storeId: STORE,
+          canRent: true,
+          rentPricePerDay: { not: null },
+          product: { isArchived: false },
+        });
+      });
+
+      it('tells the store the dates', async () => {
+        await service.createOrder(shop, rental());
+
+        const text = (client.sendMessage.mock.calls[0] as string[])[2];
+        expect(text).toContain('заявка на аренду №12');
+        expect(text).toContain(`${start} → ${end} (3 дн.)`);
+      });
+
+      it('refuses when the store has rental off', async () => {
+        prisma.store.findUnique.mockResolvedValue({ rentalEnabled: false });
+
+        await expect(service.createOrder(shop, rental())).rejects.toMatchObject(
+          { response: { code: 'RENTAL_DISABLED' } },
+        );
+        expect(prisma.onlineOrder.create).not.toHaveBeenCalled();
+      });
+
+      it('refuses a missing date or a period over the limit', async () => {
+        await expect(
+          service.createOrder(shop, rental({ endDate: undefined })),
+        ).rejects.toMatchObject({
+          response: { code: 'INVALID_RENTAL_PERIOD' },
+        });
+        await expect(
+          service.createOrder(
+            shop,
+            rental({ endDate: addLocalDays(start, 31) }),
+          ),
+        ).rejects.toMatchObject({
+          response: { code: 'INVALID_RENTAL_PERIOD' },
+        });
+        await expect(
+          service.createOrder(
+            shop,
+            rental({ startDate: undefined, endDate: undefined }),
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      it('counts toward the same limit of pending requests', async () => {
+        prisma.onlineOrder.count.mockResolvedValue(
+          PUBLIC_SHOP.MAX_PENDING_PER_USER,
+        );
+
+        await expect(service.createOrder(shop, rental())).rejects.toMatchObject(
+          { response: { code: TOO_MANY_PENDING_REQUESTS } },
+        );
+      });
+
+      it('rejects dates on a sale request', async () => {
+        await expect(
+          service.createOrder(shop, orderDto({ startDate: start })),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
     });
 
     it('looks the variants up inside this store, for sale and not archived', async () => {
