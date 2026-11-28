@@ -17,6 +17,8 @@ import { StoreStatus } from '@generated/enums';
 import { PrismaService } from '@prisma/prisma.service';
 import { OrderService } from '@order/order.service';
 import { UserService } from '@user/user.service';
+import { RentalCleaningService } from '../rental/rental-cleaning.service';
+import { RentalService } from '../rental/rental.service';
 import { OnlineOrderService } from './online-order.service';
 import { PublicShopService } from './public-shop.service';
 import { StoreTelegramBotService } from './store-telegram-bot.service';
@@ -100,6 +102,11 @@ describe('Public shop API over HTTP', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
       category: { findMany: jest.fn().mockResolvedValue([]) },
+      store: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ salesEnabled: true, rentalEnabled: false }),
+      },
       productVariant: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -138,6 +145,8 @@ describe('Public shop API over HTTP', () => {
       OnlineOrderService,
       OrderService,
       UserService,
+      RentalService,
+      RentalCleaningService,
     ];
 
     @Global()
@@ -218,6 +227,73 @@ describe('Public shop API over HTTP', () => {
     expect(res.status).toBe(200);
     expect(res.body.name).toBe('Baraka');
     expect(res.body.regions).toHaveLength(14);
+  });
+
+  describe('rental catalog', () => {
+    const PRODUCT = '33333333-3333-4333-8333-333333333333';
+
+    afterEach(() => {
+      prisma.store.findUnique.mockResolvedValue({
+        salesEnabled: true,
+        rentalEnabled: false,
+      });
+    });
+
+    it('401 without Telegram data; 400 RENTAL_DISABLED when the store does not rent', async () => {
+      const http = request(app.getHttpServer());
+
+      await http.get(`${BASE}/rental/products`).expect(401);
+      const res = await http
+        .get(`${BASE}/rental/products`)
+        .set('Authorization', tma(70));
+
+      expect(res.status).toBe(400);
+      expect((res.body as { code: string }).code).toBe('RENTAL_DISABLED');
+    });
+
+    it('validates dates with the real pipe and the shop limits', async () => {
+      prisma.store.findUnique.mockResolvedValue({
+        salesEnabled: false,
+        rentalEnabled: true,
+      });
+      const http = request(app.getHttpServer());
+
+      // not a date → DTO (400 without our code); one date only → INVALID_RENTAL_PERIOD
+      await http
+        .get(`${BASE}/rental/products?startDate=tomorrow&endDate=later`)
+        .set('Authorization', tma(71))
+        .expect(400);
+      const half = await http
+        .get(`${BASE}/rental/products?startDate=2099-01-01`)
+        .set('Authorization', tma(71));
+      expect(half.status).toBe(400);
+      expect((half.body as { code: string }).code).toBe(
+        'INVALID_RENTAL_PERIOD',
+      );
+      // the calendar needs both dates
+      await http
+        .get(`${BASE}/rental/products/${PRODUCT}/calendar?from=2099-01-01`)
+        .set('Authorization', tma(71))
+        .expect(400);
+      await http
+        .get(`${BASE}/rental/products/not-a-uuid`)
+        .set('Authorization', tma(71))
+        .expect(400);
+    });
+
+    it('a rental store lists its rentable products without a period', async () => {
+      prisma.store.findUnique.mockResolvedValue({
+        salesEnabled: false,
+        rentalEnabled: true,
+      });
+
+      const res = await request(app.getHttpServer())
+        .get(`${BASE}/rental/products`)
+        .set('Authorization', tma(72));
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ total: 0, period: null, data: [] });
+    });
   });
 
   it('GET /products validates the query with the real pipe', async () => {

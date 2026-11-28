@@ -59,6 +59,40 @@ export class ShopProductsQueryDto {
   pageSize?: number;
 }
 
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_MESSAGE = 'Date must be YYYY-MM-DD';
+
+/** Booking period (local dates): both dates or none. Limits are checked by the service. */
+export class RentalPeriodQueryDto {
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  startDate?: string;
+
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  endDate?: string;
+}
+
+/** GET /public/tg/:slug/rental/products */
+export class RentalProductsQueryDto extends ShopProductsQueryDto {
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  startDate?: string;
+
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  endDate?: string;
+}
+
+/** GET /public/tg/:slug/rental/products/:id/calendar */
+export class RentalCalendarQueryDto {
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  from!: string;
+
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  to!: string;
+}
+
 export class OnlineOrderItemDto {
   @IsUUID()
   variantId!: string;

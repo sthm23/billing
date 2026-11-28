@@ -1408,8 +1408,12 @@ model OnlineOrder {
   region         String            // область из фиксированного списка (14), район — свободный текст
   district       String
   comment        String?
+  kind           OnlineOrderKind   @default(SALE)  // SALE | RENTAL; существующие строки = SALE
+  startDate      DateTime?                  // только RENTAL (аренда через Mini App, этап 1: только схема)
+  endDate        DateTime?                  // только RENTAL
+  plannedDays    Int?                       // только RENTAL; считается на сервере (информация)
   status         OnlineOrderStatus @default(NEW)
-  orderId        String?           @unique  // Order, созданный при подтверждении
+  orderId        String?           @unique  // Order, созданный при подтверждении (для RENTAL бронь = Order.rental)
   customerId     String?                    // Customer, найденный / созданный при подтверждении
   handledById    String?                    // Staff id (без FK, как Rental.issuedBy)
   handledAt      DateTime?
@@ -1446,6 +1450,7 @@ model OnlineOrderItem {
 }
 ```
 
+- Аренда через Mini App (`docs/telegram-shop/RENTAL-PLAN.md`, миграция `20261128150000_online_order_rental_kind`, аддитивная): поля `kind` / `startDate` / `endDate` / `plannedDays`. Колонки `rentalId` нет — созданная бронь достижима через `orderId` → `Order.rental` (этап 3 может добавить). На этапе 1 заявки аренды ещё не создаются (`POST orders` не менялся), все строки — `SALE`.
 - Обратные связи без колонок: `Store.telegramBot` / `Store.onlineOrders`, `Customer.onlineOrders`, `Order.onlineOrder`, `ProductVariant.onlineOrderItems`.
 - Отдельная `OnlineOrder`, а не `Order` со статусом: отчёты (`SOLD_ORDER_FILTER`, дашборд) завязаны на статусы `Order`; в отчёты попадает только подтверждённый, уже обычный `Order`.
 
@@ -1665,6 +1670,14 @@ enum OnlineOrderStatus {
 ```
 Заявка обрабатывается один раз: `NEW → CONFIRMED | REJECTED`.
 
+### OnlineOrderKind
+```prisma
+enum OnlineOrderKind {
+  SALE   // Заявка на покупку (по умолчанию)
+  RENTAL // Заявка на аренду (даты в startDate / endDate)
+}
+```
+
 ---
 
 ## Индексы и ограничения
@@ -1842,5 +1855,5 @@ ORDER BY sm.created_at DESC;
 
 ---
 
-**Последнее обновление**: 2026-11-27 (Telegram-магазин, этап 4: как confirm / reject пишут `OnlineOrder`; этап 1: `Store.telegramShopEnabled`, `StoreTelegramBot`, `OnlineOrder`, `OnlineOrderItem`, `OnlineOrderStatus`)  
+**Последнее обновление**: 2026-11-28 (Telegram-магазин, аренда этап 1: `OnlineOrderKind`, `OnlineOrder.kind/startDate/endDate/plannedDays`); 2026-11-27 (Telegram-магазин, этап 4: как confirm / reject пишут `OnlineOrder`; этап 1: `Store.telegramShopEnabled`, `StoreTelegramBot`, `OnlineOrder`, `OnlineOrderItem`, `OnlineOrderStatus`)  
 **Версия схемы**: Prisma 6 / PostgreSQL 17

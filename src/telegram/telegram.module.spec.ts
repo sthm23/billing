@@ -7,6 +7,8 @@ import { authThrottleOptions } from '@auth/auth-throttle';
 import { PrismaService } from '@prisma/prisma.service';
 import { OrderService } from '@order/order.service';
 import { UserService } from '@user/user.service';
+import { RentalCleaningService } from '../rental/rental-cleaning.service';
+import { RentalService } from '../rental/rental.service';
 import { OnlineOrderService } from './online-order.service';
 import { PublicShopController } from './public-shop.controller';
 import { PublicShopService } from './public-shop.service';
@@ -29,6 +31,8 @@ const LOGGED = [
   OnlineOrderService,
   OrderService,
   UserService,
+  RentalService,
+  RentalCleaningService,
 ];
 
 /** What the real app provides globally (PrismaModule, ConfigModule, LoggerModule). */

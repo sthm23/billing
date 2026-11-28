@@ -76,6 +76,7 @@ describe('PublicShopService', () => {
       findFirst: jest.Mock;
     };
     category: { findMany: jest.Mock };
+    store: { findUnique: jest.Mock };
     productVariant: { findMany: jest.Mock };
     onlineOrder: { count: jest.Mock; aggregate: jest.Mock; create: jest.Mock };
     $transaction: jest.Mock;
@@ -98,6 +99,11 @@ describe('PublicShopService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
       category: { findMany: jest.fn().mockResolvedValue([]) },
+      store: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ salesEnabled: true, rentalEnabled: false }),
+      },
       productVariant: { findMany: jest.fn().mockResolvedValue([]) },
       onlineOrder: {
         count: jest.fn().mockResolvedValue(0),
@@ -151,6 +157,42 @@ describe('PublicShopService', () => {
         storeId: STORE,
         isArchived: false,
         variants: { some: { canSell: true } },
+      });
+    });
+
+    it('tells which modes the store has; rental categories only when rental is on', async () => {
+      const off = await service.getShop(shop);
+
+      expect(off).toMatchObject({
+        salesEnabled: true,
+        rentalEnabled: false,
+        rentalCategories: [],
+      });
+      // sale categories only: the rental query is not even made
+      expect(prisma.product.groupBy).toHaveBeenCalledTimes(1);
+
+      prisma.store.findUnique.mockResolvedValue({
+        salesEnabled: false,
+        rentalEnabled: true,
+      });
+      prisma.product.groupBy.mockResolvedValue([
+        { categoryId: 'c1', _count: { _all: 4 } },
+      ]);
+      prisma.category.findMany.mockResolvedValue([
+        { id: 'c1', name: 'Платья', nameUz: null, nameEn: null },
+      ]);
+
+      const on = await service.getShop(shop);
+
+      expect(on.salesEnabled).toBe(false);
+      expect(on.rentalEnabled).toBe(true);
+      expect(on.rentalCategories.map((c) => [c.name, c.count])).toEqual([
+        ['Платья', 4],
+      ]);
+      expect(prisma.product.groupBy.mock.calls[2][0].where).toMatchObject({
+        storeId: STORE,
+        isArchived: false,
+        variants: { some: { canRent: true, rentPricePerDay: { not: null } } },
       });
     });
   });

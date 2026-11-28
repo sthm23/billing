@@ -75,6 +75,19 @@ export const PUBLIC_SHOP = {
   NUMBER_RETRIES: 3,
 } as const;
 
+/** Rental in the public shop (docs/telegram-shop/RENTAL-PLAN.md, decision 7). */
+export const RENTAL_SHOP = {
+  /** Longest booking a customer may ask for */
+  MAX_DAYS: 30,
+  /** The start date may be at most this many days from today */
+  MAX_START_AHEAD_DAYS: 180,
+  /** Same limit as `GET /rental/calendar` */
+  CALENDAR_MAX_DAYS: 93,
+} as const;
+
+/** 400: the period is not allowed (past start, end not after start, too long or too far). */
+export const INVALID_RENTAL_PERIOD = 'INVALID_RENTAL_PERIOD';
+
 /** 403: the shop is switched off, suspended or its bot is paused. */
 export const SHOP_UNAVAILABLE = 'SHOP_UNAVAILABLE';
 /** 400: some lines are archived, not for sale or from another store. */

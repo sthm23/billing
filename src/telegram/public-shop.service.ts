@@ -16,7 +16,11 @@ import {
 } from './dto/public-shop.dto';
 import {
   formatAmount,
+  mapVariantAttributes,
   normalizePhone,
+  pageOf,
+  productFilters,
+  VARIANT_ATTRIBUTES_SELECT,
   variantLabel,
 } from './public-shop.helpers';
 import type { ShopContext } from './shop-context';
@@ -44,7 +48,13 @@ export interface ShopCategory extends Label {
 export interface ShopInfo {
   name: string;
   slug: string;
+  /** Store flags: the Mini App shows the «buy» / «rent» tabs by them */
+  salesEnabled: boolean;
+  rentalEnabled: boolean;
+  /** Categories of products for sale */
   categories: ShopCategory[];
+  /** Categories of products for rent (empty unless rental is enabled) */
+  rentalCategories: ShopCategory[];
   regions: readonly { code: string; ru: string; uz: string }[];
 }
 
@@ -112,6 +122,20 @@ const STOCK_SELECT = {
 
 const SELLABLE_VARIANT = { canSell: true } as const;
 
+/** Products of the store that can be rented: not archived, at least one rentable variant with a day price. */
+export const RENTABLE_VARIANT = {
+  canRent: true,
+  rentPricePerDay: { not: null },
+} as const;
+
+export const rentableProducts = (
+  storeId: string,
+): Prisma.ProductWhereInput => ({
+  storeId,
+  isArchived: false,
+  variants: { some: RENTABLE_VARIANT },
+});
+
 const isUniqueViolation = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError &&
   error.code === 'P2002';
@@ -135,9 +159,32 @@ export class PublicShopService {
   ) {}
 
   async getShop(shop: ShopContext): Promise<ShopInfo> {
+    const store = await this.prisma.store.findUnique({
+      where: { id: shop.storeId },
+      select: { salesEnabled: true, rentalEnabled: true },
+    });
+    const rentalEnabled = store?.rentalEnabled ?? false;
+
+    return {
+      name: shop.storeName,
+      slug: shop.slug,
+      salesEnabled: store?.salesEnabled ?? true,
+      rentalEnabled,
+      categories: await this.categoriesOf(this.visible(shop.storeId)),
+      rentalCategories: rentalEnabled
+        ? await this.categoriesOf(rentableProducts(shop.storeId))
+        : [],
+      regions: UZ_REGIONS,
+    };
+  }
+
+  /** Categories (with product counts) of the products matching `where`, by name. */
+  private async categoriesOf(
+    where: Prisma.ProductWhereInput,
+  ): Promise<ShopCategory[]> {
     const groups = await this.prisma.product.groupBy({
       by: ['categoryId'],
-      where: { ...this.visible(shop.storeId), categoryId: { not: null } },
+      where: { ...where, categoryId: { not: null } },
       _count: { _all: true },
     });
     const ids = groups.flatMap((g) => (g.categoryId ? [g.categoryId] : []));
@@ -149,14 +196,9 @@ export class PublicShopService {
       : [];
     const counts = new Map(groups.map((g) => [g.categoryId, g._count._all]));
 
-    return {
-      name: shop.storeName,
-      slug: shop.slug,
-      categories: categories
-        .map((c) => ({ ...c, count: counts.get(c.id) ?? 0 }))
-        .sort((a, b) => a.name.localeCompare(b.name, 'ru')),
-      regions: UZ_REGIONS,
-    };
+    return categories
+      .map((c) => ({ ...c, count: counts.get(c.id) ?? 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   }
 
   async listProducts(
@@ -164,32 +206,13 @@ export class PublicShopService {
     query: ShopProductsQueryDto,
   ): Promise<ShopProductList> {
     // Query numbers arrive as strings: the global pipe returns the raw query
-    const pageSize = Math.min(
-      Math.max(Number(query.pageSize) || PUBLIC_SHOP.DEFAULT_PAGE_SIZE, 1),
-      PUBLIC_SHOP.MAX_PAGE_SIZE,
-    );
-    const currentPage = Math.max(Number(query.currentPage) || 1, 1);
-
-    const and: Prisma.ProductWhereInput[] = [this.visible(shop.storeId)];
-    const search = query.search?.trim();
-    if (search) {
-      and.push({
-        OR: [
-          { name: { contains: search, mode: 'insensitive' } },
-          { brand: { name: { contains: search, mode: 'insensitive' } } },
-        ],
-      });
-    }
-    if (query.categoryId) {
-      // A direction includes the products of its subcategories (two levels only)
-      and.push({
-        OR: [
-          { categoryId: query.categoryId },
-          { category: { parentId: query.categoryId } },
-        ],
-      });
-    }
-    const where: Prisma.ProductWhereInput = { AND: and };
+    const { pageSize, currentPage } = pageOf(query, {
+      size: PUBLIC_SHOP.DEFAULT_PAGE_SIZE,
+      max: PUBLIC_SHOP.MAX_PAGE_SIZE,
+    });
+    const where: Prisma.ProductWhereInput = {
+      AND: [this.visible(shop.storeId), ...productFilters(query)],
+    };
 
     const [total, rows] = await Promise.all([
       this.prisma.product.count({ where }),
@@ -264,19 +287,7 @@ export class PublicShopService {
             id: true,
             price: true,
             inventory: STOCK_SELECT,
-            attributes: {
-              select: {
-                value: {
-                  select: {
-                    attributeId: true,
-                    valueString: true,
-                    valueNumber: true,
-                    valueBool: true,
-                    attribute: { select: { ...LABEL_SELECT, unit: true } },
-                  },
-                },
-              },
-            },
+            attributes: VARIANT_ATTRIBUTES_SELECT,
           },
         },
       },
@@ -298,17 +309,7 @@ export class PublicShopService {
           price: variant.price,
           quantity,
           inStock: quantity > 0,
-          attributes: variant.attributes.map(({ value }) => ({
-            attributeId: value.attributeId,
-            name: value.attribute.name,
-            nameUz: value.attribute.nameUz,
-            nameEn: value.attribute.nameEn,
-            unit: value.attribute.unit,
-            value:
-              value.valueString ??
-              (value.valueNumber !== null ? Number(value.valueNumber) : null) ??
-              value.valueBool,
-          })),
+          attributes: mapVariantAttributes(variant.attributes),
         };
       }),
     };
