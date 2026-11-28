@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { Prisma } from '@generated/client';
-import { OnlineOrderStatus } from '@generated/enums';
+import { OnlineOrderKind, OnlineOrderStatus } from '@generated/enums';
 import { PrismaService } from '@prisma/prisma.service';
 import { FileHelper } from '@shared/helper/file.helper';
 import {
@@ -15,6 +15,7 @@ import {
   ShopProductsQueryDto,
 } from './dto/public-shop.dto';
 import {
+  assertRentalEnabled,
   formatAmount,
   mapVariantAttributes,
   normalizePhone,
@@ -23,6 +24,7 @@ import {
   VARIANT_ATTRIBUTES_SELECT,
   variantLabel,
 } from './public-shop.helpers';
+import { resolveRentalPeriod, type RentalPeriod } from './rental-period';
 import type { ShopContext } from './shop-context';
 import { TelegramBotClient } from './telegram-bot.client';
 import {
@@ -110,6 +112,11 @@ export interface CreatedOnlineOrder {
   /** What the customer saw, at current prices — information only */
   total: string;
   createdAt: Date;
+  kind: OnlineOrderKind;
+  /** Rental only: local dates and priced days */
+  startDate?: string;
+  endDate?: string;
+  plannedDays?: number;
 }
 
 const LABEL_SELECT = { name: true, nameUz: true, nameEn: true } as const;
@@ -333,6 +340,21 @@ export class PublicShopService {
       throw new BadRequestException('Each product may appear once');
     }
 
+    // A rental request carries a period; a sale request must not (no silent ignoring)
+    const isRental = dto.kind === OnlineOrderKind.RENTAL;
+    let period: RentalPeriod | null = null;
+    if (isRental) {
+      await assertRentalEnabled(this.prisma, shop.storeId);
+      period = resolveRentalPeriod(dto.startDate, dto.endDate);
+      if (!period) {
+        throw new BadRequestException(
+          'Both startDate and endDate are required for a rental request',
+        );
+      }
+    } else if (dto.startDate || dto.endDate) {
+      throw new BadRequestException('Dates are only for a rental request');
+    }
+
     const pending = await this.prisma.onlineOrder.count({
       where: {
         storeId: shop.storeId,
@@ -355,12 +377,15 @@ export class PublicShopService {
       where: {
         id: { in: variantIds },
         storeId: shop.storeId,
-        canSell: true,
+        ...(isRental
+          ? { canRent: true, rentPricePerDay: { not: null } }
+          : { canSell: true }),
         product: { isArchived: false },
       },
       select: {
         id: true,
         price: true,
+        rentPricePerDay: true,
         product: { select: { name: true } },
         attributes: {
           select: {
@@ -394,7 +419,10 @@ export class PublicShopService {
       return {
         variantId: item.variantId,
         quantity,
-        priceAtRequest: variant.price,
+        // Rental: the price of ONE unit for the whole period, computed here, never by the client
+        priceAtRequest: period
+          ? (variant.rentPricePerDay as Prisma.Decimal).mul(period.days)
+          : variant.price,
         label: variantLabel(variant.product.name, variant.attributes),
       };
     });
@@ -411,6 +439,14 @@ export class PublicShopService {
       region: dto.region,
       district,
       comment,
+      ...(period
+        ? {
+            kind: OnlineOrderKind.RENTAL,
+            startDate: period.range.from,
+            endDate: period.range.to,
+            plannedDays: period.days,
+          }
+        : {}),
       items: lines.map(({ variantId, quantity, priceAtRequest }) => ({
         variantId,
         quantity,
@@ -434,6 +470,7 @@ export class PublicShopService {
       comment,
       lines,
       total,
+      period,
     });
 
     return {
@@ -442,6 +479,14 @@ export class PublicShopService {
       status: OnlineOrderStatus.NEW,
       total: total.toString(),
       createdAt: created.createdAt,
+      kind: period ? OnlineOrderKind.RENTAL : OnlineOrderKind.SALE,
+      ...(period
+        ? {
+            startDate: period.startDate,
+            endDate: period.endDate,
+            plannedDays: period.days,
+          }
+        : {}),
     };
   }
 
@@ -462,6 +507,10 @@ export class PublicShopService {
     region: string;
     district: string;
     comment: string | null;
+    kind?: OnlineOrderKind;
+    startDate?: Date;
+    endDate?: Date;
+    plannedDays?: number;
     items: {
       variantId: string;
       quantity: number;
@@ -515,6 +564,7 @@ export class PublicShopService {
         priceAtRequest: Prisma.Decimal;
       }[];
       total: Prisma.Decimal;
+      period: RentalPeriod | null;
     },
   ): Promise<void> {
     if (!shop.notifyChatId) {
@@ -528,10 +578,17 @@ export class PublicShopService {
     const shown = request.lines.slice(0, PUBLIC_SHOP.MAX_MESSAGE_LINES);
     const hidden = request.lines.length - shown.length;
     const text = [
-      `🛒 Новая заявка №${number}`,
+      request.period
+        ? `👗 Новая заявка на аренду №${number}`
+        : `🛒 Новая заявка №${number}`,
       request.fullName,
       `📞 ${request.phone}`,
       `📍 ${regionName(request.region)}, ${request.district}`,
+      ...(request.period
+        ? [
+            `📅 ${request.period.startDate} → ${request.period.endDate} (${request.period.days} дн.)`,
+          ]
+        : []),
       ...(request.comment ? [`💬 ${request.comment}`] : []),
       '',
       ...shown.map(

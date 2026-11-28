@@ -140,4 +140,17 @@ export class CreateOnlineOrderDto {
   @IsString()
   @MaxLength(500)
   comment?: string;
+
+  /** Default SALE. A RENTAL request needs both dates; the limits are checked by the service. */
+  @IsOptional()
+  @IsIn(['SALE', 'RENTAL'])
+  kind?: 'SALE' | 'RENTAL';
+
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  startDate?: string;
+
+  @IsOptional()
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE })
+  endDate?: string;
 }

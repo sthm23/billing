@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@generated/client';
 import { PrismaService } from '@prisma/prisma.service';
 import { FileHelper } from '@shared/helper/file.helper';
@@ -15,13 +11,13 @@ import {
   rentalBoundary,
   todayLocalDate,
 } from '../rental/rental-days';
-import { RentalErrorCode } from '../rental/rental.service';
 import {
   RentalCalendarQueryDto,
   RentalPeriodQueryDto,
   RentalProductsQueryDto,
 } from './dto/public-shop.dto';
 import {
+  assertRentalEnabled,
   mapVariantAttributes,
   pageOf,
   productFilters,
@@ -362,17 +358,8 @@ export class PublicRentalService {
   }
 
   /** Same answer as `RENTAL_DISABLED` of the staff rental API. */
-  private async assertRentalEnabled(storeId: string): Promise<void> {
-    const store = await this.prisma.store.findUnique({
-      where: { id: storeId },
-      select: { rentalEnabled: true },
-    });
-    if (!store?.rentalEnabled) {
-      throw new BadRequestException({
-        code: RentalErrorCode.RENTAL_DISABLED,
-        message: 'Rental is disabled for this store',
-      });
-    }
+  private assertRentalEnabled(storeId: string): Promise<void> {
+    return assertRentalEnabled(this.prisma, storeId);
   }
 
   /** Free units per variant on the period, summed over the active warehouses of the store. */

@@ -1,4 +1,24 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@generated/client';
+import type { PrismaService } from '@prisma/prisma.service';
+import { RentalErrorCode } from '../rental/rental.service';
+
+/** 400 `RENTAL_DISABLED` unless the store switched rental on. */
+export async function assertRentalEnabled(
+  prisma: PrismaService,
+  storeId: string,
+): Promise<void> {
+  const store = await prisma.store.findUnique({
+    where: { id: storeId },
+    select: { rentalEnabled: true },
+  });
+  if (!store?.rentalEnabled) {
+    throw new BadRequestException({
+      code: RentalErrorCode.RENTAL_DISABLED,
+      message: 'Rental is disabled for this store',
+    });
+  }
+}
 
 /** «+998 90 123-45-67», «998901234567», «901234567» → «+998901234567»; anything else → null. */
 export function normalizePhone(raw: string): string | null {
