@@ -16,8 +16,9 @@
 13. [Catalog (Categories, Brands, Attributes)](#catalog)
 14. [Order Assistant](#order-assistant)
 15. [Telegram Shop](#telegram-shop)
-16. [Enums](#enums)
-17. [Индексы и ограничения](#индексы-и-ограничения)
+16. [Store Applications](#store-applications)
+17. [Enums](#enums)
+18. [Индексы и ограничения](#индексы-и-ограничения)
 
 ---
 
@@ -1456,6 +1457,52 @@ model OnlineOrderItem {
 
 ---
 
+## Store Applications
+
+Заявки на регистрацию магазина (`billing/docs/store-registration/PLAN.md`, этап 1, 2026-12-01), миграция `20261201120000_store_applications` (только добавление; создана через `prisma migrate diff`, **на момент записи не применена** — перед запуском нового кода нужен `prisma migrate deploy`). Таблицу пишет только `billing/src/store-application/` (публичное API `/public/store-applications`, `docs/api-map.md`). Заявка **не создаёт** `User` / `Store` / `Staff`: аккаунт появится только при одобрении админом (этап 3, не реализован).
+
+### StoreApplication
+
+```prisma
+model StoreApplication {
+  id               String                 @id @default(uuid())
+  number           Int                    @unique @default(autoincrement())  // SERIAL, последовательность начинается с 1001 («A-1001»); при исправлении не меняется
+  status           StoreApplicationStatus @default(PENDING)
+  storeName        String
+  businessKind     BusinessKind
+  city             String                 // код региона (REGION_CODES)
+  address          String
+  inn              String?                // 9 цифр
+  ownerFullName    String
+  ownerPhone       String                 // +998 + 9 цифр
+  login            String                 // ^[A-Za-z0-9._]{3,40}$; уникальность без учёта регистра проверяется в сервисе
+  passwordHash     String                 // bcrypt; наружу не отдаётся
+  comment          String?
+  startCode        String                 @unique  // код ссылки на бота (?start=<startCode>), этап 2
+  statusTokenHash  String                 // sha256 токена статуса; сам токен не хранится
+  telegramChatId   String?                // этап 2
+  telegramUsername String?                // этап 2
+  phoneVerifiedAt  DateTime?              // этап 2; сбрасывается при смене телефона в PATCH
+  rejectReason     String?
+  rejectFields     String[]               // поля формы, которые нужно исправить
+  reviewedById     String?                // этап 3
+  reviewedAt       DateTime?
+  storeId          String?                @unique  // этап 3: созданный магазин
+  approvedUserId   String?                // этап 3
+  userOutcome      ApplicationUserOutcome? // этап 3
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  @@map("store_applications")
+}
+```
+
+- Правила: заявка с телефоном, у которого уже есть PENDING-заявка, не создаётся (409 `APPLICATION_PENDING`); логин не должен быть в `auth_accounts` и в чужой PENDING-заявке (409 `LOGIN_TAKEN`). Проверка и вставка идут в транзакции под `pg_advisory_xact_lock`. Принадлежность телефона существующему аккаунту не проверяется и не раскрывается.
+- Переходы: `PENDING → APPROVED | REJECTED` (этап 3); `REJECTED → PENDING` — PATCH заявителя (атомарно `updateMany … where status = REJECTED`, причина очищается).
+- FK на `Store` / `User` / `Staff` нет: `reviewedById` (id админа), `storeId`, `approvedUserId` — простые строки, заполняются на этапе 3. Админ может изменить `login` при одобрении.
+
+---
+
 ## Enums
 
 ### UserRole
@@ -1675,6 +1722,35 @@ enum OnlineOrderStatus {
 enum OnlineOrderKind {
   SALE   // Заявка на покупку (по умолчанию)
   RENTAL // Заявка на аренду (даты в startDate / endDate)
+}
+```
+
+### StoreApplicationStatus
+```prisma
+enum StoreApplicationStatus {
+  PENDING   // Ждёт решения администратора (в том числе после исправления)
+  APPROVED  // Одобрена (этап 3, ещё не реализован)
+  REJECTED  // Отклонена с причиной; заявитель может исправить через PATCH
+}
+```
+
+### BusinessKind
+```prisma
+enum BusinessKind {
+  CLOTHES
+  TOOLS
+  BUILDING
+  RENTAL
+  FOOD
+  OTHER
+}
+```
+
+### ApplicationUserOutcome
+```prisma
+enum ApplicationUserOutcome {
+  CREATED           // при одобрении создан новый User
+  UPGRADED_CUSTOMER // существующий CUSTOMER стал владельцем (этап 3, ещё не реализован)
 }
 ```
 
