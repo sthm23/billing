@@ -14,6 +14,7 @@ import {
 import { PlatformBotConfig } from './platform-bot.config';
 import {
   ADMIN_TEXTS,
+  APPLICANT_TEXTS,
   PLATFORM_BOT_TEXTS,
   type PlatformBotLanguage,
   type PlatformBotTexts,
@@ -36,6 +37,15 @@ const OPEN_STATUSES = [
   StoreApplicationStatus.PENDING,
   StoreApplicationStatus.REJECTED,
 ];
+
+/** How the answer about the decision reached the applicant */
+export type ApplicantNotice = 'SENT' | 'NO_CHAT' | 'FAILED';
+
+/** Where the answer goes */
+export interface ApplicantChat {
+  telegramChatId: string | null;
+  telegramLanguage: string | null;
+}
 
 /** The data the admin messages need */
 export interface ApplicationNotice {
@@ -93,14 +103,21 @@ export class PlatformBotService {
       return { ok: true };
     }
 
-    const texts = PLATFORM_BOT_TEXTS[language(message.from?.language_code)];
+    const lang = language(message.from?.language_code);
+    const texts = PLATFORM_BOT_TEXTS[lang];
     try {
       if (message.contact) {
         await this.onContact(chatId, userId, message.contact, texts);
       } else {
         const command = message.text ? START_COMMAND.exec(message.text) : null;
         if (command?.[1]) {
-          await this.onStart(chatId, message.from?.username, command[1], texts);
+          await this.onStart(
+            chatId,
+            message.from?.username,
+            command[1],
+            texts,
+            lang,
+          );
         } else {
           await this.onOther(chatId, texts);
         }
@@ -130,6 +147,53 @@ export class PlatformBotService {
     }
   }
 
+  /** Tell the applicant the store is approved (their login; the password is never sent) */
+  notifyApproved(
+    app: ApplicantChat & { number: number; storeName: string },
+    login: string,
+  ): Promise<ApplicantNotice> {
+    return this.toApplicant(app, (t) =>
+      t.approved(applicationLabel(app.number), app.storeName, login),
+    );
+  }
+
+  /** Tell the applicant what to fix (the admin's reason, plain text) */
+  notifyRejected(
+    app: ApplicantChat & { number: number },
+    reason: string,
+  ): Promise<ApplicantNotice> {
+    return this.toApplicant(app, (t) =>
+      t.rejected(applicationLabel(app.number), reason),
+    );
+  }
+
+  /** SENT, NO_CHAT (the applicant never opened the bot) or FAILED. Never throws. */
+  private async toApplicant(
+    app: ApplicantChat,
+    text: (t: (typeof APPLICANT_TEXTS)[PlatformBotLanguage]) => string,
+  ): Promise<ApplicantNotice> {
+    const token = this.config.token;
+    if (!app.telegramChatId || !token) return 'NO_CHAT';
+    const t = APPLICANT_TEXTS[app.telegramLanguage === 'uz' ? 'uz' : 'ru'];
+    try {
+      await this.client.sendWithMarkup(
+        token,
+        app.telegramChatId,
+        text(t),
+        REMOVE_KEYBOARD,
+      );
+
+      return 'SENT';
+    } catch (error) {
+      this.logger.warn(
+        { err: error instanceof Error ? error.message : 'unknown' },
+        'Applicant notification failed',
+      );
+
+      return 'FAILED';
+    }
+  }
+
   notifyNewApplication(app: ApplicationNotice): Promise<void> {
     return this.notifyAdmins(
       ADMIN_TEXTS.newApplication(
@@ -152,6 +216,7 @@ export class PlatformBotService {
     username: string | undefined,
     code: string,
     texts: PlatformBotTexts,
+    lang: PlatformBotLanguage,
   ): Promise<void> {
     const app = await this.prisma.storeApplication.findUnique({
       where: { startCode: code },
@@ -185,7 +250,11 @@ export class PlatformBotService {
     if (app.telegramChatId !== chat) {
       await this.prisma.storeApplication.update({
         where: { id: app.id },
-        data: { telegramChatId: chat, telegramUsername: username ?? null },
+        data: {
+          telegramChatId: chat,
+          telegramUsername: username ?? null,
+          telegramLanguage: lang,
+        },
       });
     }
     if (app.phoneVerifiedAt) {

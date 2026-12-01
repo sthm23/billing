@@ -161,7 +161,11 @@ describe('PlatformBotService', () => {
       );
       expect(prisma.storeApplication.update).toHaveBeenCalledWith({
         where: { id: 'app-1' },
-        data: { telegramChatId: String(CHAT), telegramUsername: 'sanjar' },
+        data: {
+          telegramChatId: String(CHAT),
+          telegramUsername: 'sanjar',
+          telegramLanguage: 'ru',
+        },
       });
       const [message] = sentTo(CHAT);
       expect(message.text).toContain('A-1042');

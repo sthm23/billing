@@ -73,3 +73,29 @@ export const ADMIN_TEXTS = {
   phoneVerified: (label: string) =>
     `📱 Заявка ${label}: телефон подтверждён в Telegram.`,
 } as const;
+
+/** The decision about an application, sent to the applicant's chat. Plain text. */
+export const APPLICANT_TEXTS: Record<
+  PlatformBotLanguage,
+  {
+    approved: (label: string, storeName: string, login: string) => string;
+    rejected: (label: string, reason: string) => string;
+  }
+> = {
+  ru: {
+    approved: (label, storeName, login) =>
+      `✅ Заявка ${label}: магазин «${storeName}» подтверждён. Войдите в приложение STHM под логином ${login} и паролем, который указали при регистрации, — и добавьте склады, сотрудников и товары.`,
+    rejected: (label, reason) =>
+      `Заявка ${label} отклонена. Причина: ${reason}
+
+Исправьте данные в приложении STHM (кнопка «Исправить заявку») и отправьте заявку повторно.`,
+  },
+  uz: {
+    approved: (label, storeName, login) =>
+      `✅ ${label} ariza: «${storeName}» do‘koni tasdiqlandi. STHM ilovasiga ${login} login va ro‘yxatdan o‘tishda ko‘rsatgan parolingiz bilan kiring — ombor, xodim va tovarlarni qo‘shing.`,
+    rejected: (label, reason) =>
+      `${label} ariza rad etildi. Sabab: ${reason}
+
+Ma’lumotlarni STHM ilovasida to‘g‘rilang («Arizani to‘g‘rilash» tugmasi) va arizani qayta yuboring.`,
+  },
+};

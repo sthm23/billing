@@ -27,6 +27,7 @@ CREATE TABLE "store_applications" (
     "statusTokenHash" TEXT NOT NULL,
     "telegramChatId" TEXT,
     "telegramUsername" TEXT,
+    "telegramLanguage" TEXT,
     "phoneVerifiedAt" TIMESTAMP(3),
     "rejectReason" TEXT,
     "rejectFields" TEXT[],

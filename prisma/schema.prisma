@@ -1096,6 +1096,8 @@ model StoreApplication {
   /// Chat of the applicant with the platform bot; set by /start <startCode>
   telegramChatId   String?
   telegramUsername String?
+  /// ru | uz: language of the applicant's Telegram at /start (language of the decision message)
+  telegramLanguage String?
   /// The phone was confirmed by the contact shared in the bot
   phoneVerifiedAt  DateTime?
 
