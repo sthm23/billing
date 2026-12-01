@@ -46,6 +46,26 @@ describe('TelegramBotClient', () => {
     );
   });
 
+  it('sendWithMarkup sends a contact-request keyboard and can hide it', async () => {
+    reply({ ok: true, result: true });
+    reply({ ok: true, result: true });
+    reply({ ok: true, result: true });
+    const keyboard = {
+      keyboard: [[{ text: 'Share', request_contact: true as const }]],
+      resize_keyboard: true as const,
+      one_time_keyboard: true as const,
+    };
+
+    await client.sendWithMarkup(TOKEN, 5, 'hi', keyboard);
+    expect(lastBody()).toEqual({ chat_id: 5, text: 'hi', reply_markup: keyboard });
+
+    await client.sendWithMarkup(TOKEN, 5, 'bye', { remove_keyboard: true });
+    expect(lastBody()).toMatchObject({ reply_markup: { remove_keyboard: true } });
+
+    await client.sendWithMarkup(TOKEN, 5, 'plain');
+    expect(lastBody()).toEqual({ chat_id: 5, text: 'plain' });
+  });
+
   it('setWebhook sends the secret and asks only for messages', async () => {
     reply({ ok: true, result: true });
 

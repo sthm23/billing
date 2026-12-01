@@ -22,6 +22,7 @@ import { CreateRentalCleaningDto } from './dto/rental-cleaning.dto';
 import { RentalAvailabilityService } from './rental-availability.service';
 import { RentalCleaningService } from './rental-cleaning.service';
 import { addLocalDays, rentalBoundary, todayLocalDate } from './rental-days';
+import { OnlineOrderNotifier } from '../telegram/online-order-notifier.service';
 import { RentalService } from './rental.service';
 
 const STORE = '11111111-1111-4111-8111-111111111111';
@@ -158,6 +159,10 @@ describe('RentalCleaningService', () => {
         RentalAvailabilityService,
         { provide: PrismaService, useValue: prisma },
         { provide: getLoggerToken(RentalService.name), useValue: logger },
+        {
+          provide: OnlineOrderNotifier,
+          useValue: { orderCancelled: jest.fn() },
+        },
         {
           provide: getLoggerToken(RentalCleaningService.name),
           useValue: logger,

@@ -60,5 +60,8 @@ CREATE INDEX "store_applications_ownerPhone_idx" ON "store_applications"("ownerP
 CREATE INDEX "store_applications_login_idx" ON "store_applications"("login");
 
 
+-- CreateIndex
+CREATE INDEX "store_applications_telegramChatId_idx" ON "store_applications"("telegramChatId");
+
 -- Application numbers are shown as A-1001, A-1002, ...
 ALTER SEQUENCE "store_applications_number_seq" RESTART WITH 1001;

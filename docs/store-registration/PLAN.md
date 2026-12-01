@@ -1,6 +1,6 @@
 # Регистрация магазина с экрана входа — план
 
-> Статус: Этап 1 (модель backend + публичный API) сделан 2026-12-01, миграция не применена и не выложена; этапы 2–7 не начаты.
+> Статус: Этап 1 (модель backend + публичный API) сделан 2026-12-01, миграция не применена и не выложена. Этап 2 (платформенный бот) сделан 2026-12-01 — код + тесты, **не выложен, вебхук НЕ установлен**; ручные шаги владельца — в этапе 2. Этапы 3–7 не начаты.
 > Раньше: **план, кода нет** (2026-12-01). Решения владельца — в разделе «Решения».
 > Дизайн: канвас «My Billing — Mobile», страница «Вход» → артборды `Register`, `RegisterSent`, `RegisterApproved`, `RegisterRejected` (+ тёмные), `OwnerStart`.
 > Сейчас: на экране входа ссылка «Зарегистрироваться» **выключена** (`LoginPage.tsx`), в админке вкладка «Заявки» — заглушка «скоро» (`AdminShopsScreen.tsx`). `POST /signup` удалён 2026-11-13 (`docs/security.md`, дыра 1), самостоятельной регистрации нет.
@@ -125,7 +125,11 @@
 - Лимит: `ThrottlerGuard` на `POST` (например 5 заявок/час на IP) и на `GET` статуса — исключение одобрено 2026-12-01; записать его в `billing/AGENTS.md` (docs-updater).
 - Тесты (jest, мок Prisma): валидации, конфликты, токен статуса (чужой токен → 403/404), PATCH только из REJECTED, пароль не в ответах.
 
-### Этап 2 — платформенный бот `@sthm23_bot` (backend + ручные шаги)
+### Этап 2 — платформенный бот `@sthm23_bot` (backend + ручные шаги) — ✅ код и тесты сделаны 2026-12-01 (287 тестов в `src/store-application` + `src/telegram`); НЕ выложен, вебхук НЕ установлен
+- **Сделано**: `src/store-application/platform-bot.{config,service,controller,texts}.ts`; публичный `POST /api/telegram-platform/webhook` (заголовок `X-Telegram-Bot-Api-Secret-Token`, неверный → 403, бот не настроен → 404, иначе всегда 200); `/start <code>` привязывает чат, контакт подтверждает телефон (`contact.user_id == from.id` + номер = `ownerPhone`); уведомления в админ-группу (новая / повторная заявка, телефон подтверждён; без телефона/адреса/ИНН); `TelegramBotClient.sendWithMarkup`; индекс `@@index([telegramChatId])` в той же миграции `20261201120000_store_applications`; вебхук ставит скрипт `npm run platform-bot:webhook` (`tools/platform-bot/set-webhook.ts`), его вызывает `deploy.sh` в конце каждого деплоя (идемпотентно, пропускается без токена/секрета, деплой не роняет); шаблон переменных — `.env.example`, не старт приложения; env опциональны для старта (без токена и секрета бот молчит, заявки принимаются).
+- **Ушло в этап 3**: уведомления заявителю об одобрении / отклонении — им нужны эндпоинты approve / reject.
+- **Осталось вручную (владелец)**: (1) создать `@sthm23_bot` в BotFather; (2) создать приватную админ-группу и добавить в неё бота; (3) прописать 4 env в `.env` сервера (`TELEGRAM_PLATFORM_BOT_TOKEN`, `TELEGRAM_PLATFORM_WEBHOOK_SECRET`, `PLATFORM_ADMIN_CHAT_ID`, `TELEGRAM_PLATFORM_BOT_USERNAME`); (4) выложить backend обычным CI/CD — миграция и установка вебхука выполняются в `deploy.sh` сами. Шаги (1)–(2) владелец уже сделал 2026-12-02; остаётся (3).
+- Исходный план этапа:
 - **Ручное (владелец)**: создать бота в BotFather, выдать токен; задать env `TELEGRAM_PLATFORM_BOT_TOKEN`, `TELEGRAM_PLATFORM_WEBHOOK_SECRET`, `PLATFORM_ADMIN_CHAT_ID` (чат/группа админа); без них фича отвечает 503 (как `TELEGRAM_NOT_CONFIGURED`).
 - Расширить `TelegramBotClient.sendMessage` (клавиатура `request_contact`, remove keyboard); токен платформенного бота — из env, не из БД.
 - Вебхук `POST /telegram-platform/webhook` (секретный заголовок, не JWT): `/start <code>` → привязать `telegramChatId`, ответить «Поделитесь контактом»; сообщение с `contact` → проверка `contact.user_id == message.from.id` и совпадения номера → `phoneVerifiedAt`, ответ «Номер подтверждён, заявка на проверке».

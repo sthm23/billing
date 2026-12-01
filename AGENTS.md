@@ -51,8 +51,8 @@ src/
 ├── category-attributes/ # Categories, brands, attributes, tags
 ├── order-assistant/   # Voice / text order assistant: audio → text (stt.client → local STT service), text → candidate variants, learned aliases, voice samples kept with store consent (voice-sample.service: private bucket, daily 12-month sweep) (docs/voice-order/); engine/ is pure TS
 ├── dashboard/         # Owner dashboard (GET /dashboard/summary · team · activity): store owner only, read-only live aggregation, event-dated (docs/dashboard/PLAN.md, ../docs/features/dashboard.md)
-├── telegram/          # Telegram shop, stages 2–4: staff requests /online-orders (OWNER / MANAGER / SELLER, JWT; online-orders.controller + online-order.service: list, card with per-warehouse availability, confirm → normal HOLD sale order, channel ONLINE, via `OrderService` + `UserService.ensureStoreCustomer`, atomic NEW→CONFIRMED claim; reject; customer told through the shop's bot); /telegram-shop/bot (OWNER + ADMIN, JWT), the PUBLIC webhook /telegram-shop/webhook/:slug (secret header, not JWT) and the PUBLIC shop API /public/tg/:slug/* (catalog + create request; `Authorization: tma <initData>` verified by telegram-shop.guard with the shop's bot token, store from the slug only; public-shop.*, init-data.ts, uz-regions.ts; rental catalog `/public/tg/:slug/rental/*` — public-rental.service, rental-period.ts, uses `RentalAvailabilityService` from `RentalModule`); bot tokens encrypted AES-256-GCM (token-crypto.service), Bot API client (telegram-bot.client) (docs/telegram-shop/PLAN.md, ../docs/api-map.md → Telegram Shop Module)
-├── store-application/ # Store self-registration applications, stage 1 (2026-12-01): PUBLIC `/public/store-applications` (POST create, GET status + PATCH fix-a-REJECTED, both with `X-Status-Token`; no JWT); writes only `StoreApplication`, never a User/Store/Staff — approval is a later stage (docs/store-registration/PLAN.md, ../docs/api-map.md → Store Applications)
+├── telegram/          # Telegram shop, stages 2–4: staff requests /online-orders (OWNER / MANAGER / SELLER, JWT; online-orders.controller + online-order.service: list, card with per-warehouse availability, confirm → normal HOLD sale order, channel ONLINE, via `OrderService` + `UserService.ensureStoreCustomer`, atomic NEW→CONFIRMED claim; reject; customer told through the shop's bot); /telegram-shop/bot (OWNER + ADMIN, JWT), the PUBLIC webhook /telegram-shop/webhook/:slug (secret header, not JWT) and the PUBLIC shop API /public/tg/:slug/* (catalog + create request; `Authorization: tma <initData>` verified by telegram-shop.guard with the shop's bot token, store from the slug only; public-shop.*, init-data.ts, uz-regions.ts; rental catalog `/public/tg/:slug/rental/*` — public-rental.service, rental-period.ts, uses `RentalAvailabilityService` from `RentalModule`); bot tokens encrypted AES-256-GCM (token-crypto.service), Bot API client (telegram-bot.client); `TelegramNotifyModule` (2026-12-01, leaf module: `TelegramConfig`, `TokenCryptoService`, `TelegramBotClient`, `OnlineOrderNotifier`; imported by `OrderModule` / `RentalModule` and re-exported by `TelegramModule` — avoids an Order/Rental ↔ Telegram cycle); `OnlineOrderNotifier.orderCancelled(orderId)` tells an ONLINE order's customer about a cancel (best effort, called by `OrderService.remove` and `RentalService.cancel`) (docs/telegram-shop/PLAN.md, ../docs/api-map.md → Telegram Shop Module)
+├── store-application/ # Store self-registration applications, stages 1–2 (2026-12-01): PUBLIC `/public/store-applications` (POST create, GET status + PATCH fix-a-REJECTED, both with `X-Status-Token`; no JWT); writes only `StoreApplication`, never a User/Store/Staff — approval is a later stage. Platform bot `@sthm23_bot` (stage 2): platform-bot.config / .service / .controller / .texts — PUBLIC webhook `POST /api/telegram-platform/webhook` (secret header, not JWT; binds the chat by `/start <startCode>`, confirms the phone from the applicant's own contact, notifies the admin chat); imports `TelegramModule` for `TelegramBotClient` (docs/store-registration/PLAN.md, ../docs/api-map.md → Store Applications)
 ├── file/              # File upload (S3)
 ├── prisma/            # PrismaService, S3Service
 └── shared/            # Guards, decorators, helpers
@@ -573,7 +573,16 @@ TELEGRAM_MINIAPP_URL=https://shop.sthm23.uz               # shared Mini App; a s
 TELEGRAM_API_URL=                                         # optional Bot API server; default https://api.telegram.org
 ```
 
-Optional: `TELEGRAM_PLATFORM_BOT_USERNAME` (default `sthm23_bot`) — username of the platform bot in the store application `botLink` (`https://t.me/<username>?start=<startCode>`); not required to start.
+Platform bot (store applications, stage 2; all optional for start-up — without token + secret the bot does not answer, applications are still accepted):
+
+```bash
+TELEGRAM_PLATFORM_BOT_TOKEN=<BotFather token of @sthm23_bot>
+TELEGRAM_PLATFORM_WEBHOOK_SECRET=<A-Za-z0-9_-, 1–256>     # must match X-Telegram-Bot-Api-Secret-Token
+PLATFORM_ADMIN_CHAT_ID=-100...                            # private admin group; the bot must be a member
+TELEGRAM_PLATFORM_BOT_USERNAME=sthm23_bot                 # default; used in the application `botLink` (https://t.me/<username>?start=<startCode>)
+```
+
+`TELEGRAM_WEBHOOK_BASE_URL` is shared with the store bots. The platform webhook is **not** set at API start-up: `deploy.sh` runs `npm run platform-bot:webhook` after the health check of every deploy (skipped when the token / secret are missing in the server `.env`; never fails the deploy). Template of all variables: `.env.example`.
 
 The three required `TELEGRAM_*` variables are optional for startup: when one is missing the API still starts and the Telegram shop answers 503 `TELEGRAM_NOT_CONFIGURED`.
 
@@ -645,6 +654,9 @@ npm run prisma:generate           # Generate client
 npm run prisma:migrate            # Run migrations
 npm run prisma:seed               # Seed database
 npm run prisma:studio             # Open Prisma Studio
+
+# Deploy
+npm run platform-bot:webhook      # Set the @sthm23_bot webhook (deploy.sh does it on every deploy; by hand only to debug)
 
 # Code Quality
 npm run lint                      # ESLint

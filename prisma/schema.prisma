@@ -1117,6 +1117,7 @@ model StoreApplication {
   @@index([status, createdAt])
   @@index([ownerPhone])
   @@index([login])
+  @@index([telegramChatId])
   @@map("store_applications")
 }
 

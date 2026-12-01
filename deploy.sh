@@ -76,11 +76,24 @@ else
   echo "⚠️  STT service is not installed — voice input answers 503. Run once: sudo bash $APP_DIR/stt-service/install.sh" >&2
 fi
 
+# Platform bot (@sthm23_bot, docs/store-registration/PLAN.md): point its webhook at this API.
+# Idempotent, so it runs on every deploy; only when the token and the secret are in .env.
+# Never fails the deploy: applications are still accepted, the bot just would not answer.
+set_platform_webhook() {
+  if grep -qE '^TELEGRAM_PLATFORM_BOT_TOKEN=.+' .env && grep -qE '^TELEGRAM_PLATFORM_WEBHOOK_SECRET=.+' .env; then
+    echo "🤖 Setting the platform bot webhook..."
+    npm run --silent platform-bot:webhook || echo "⚠️  Could not set the platform bot webhook (see the message above)" >&2
+  else
+    echo "ℹ️  Platform bot is not configured (TELEGRAM_PLATFORM_BOT_TOKEN / TELEGRAM_PLATFORM_WEBHOOK_SECRET missing in .env) — skipped"
+  fi
+}
+
 echo "🩺 Checking health..."
 PORT=$(grep -E '^PORT=' .env | tail -n 1 | cut -d= -f2- | tr -d '"'"'"'\r ')
 PORT=${PORT:-3000}
 for _ in $(seq 1 20); do
   if curl -fsS "http://127.0.0.1:${PORT}/api/health/ready" > /dev/null; then
+    set_platform_webhook
     echo "✅ Backend deployment complete!"
     pm2 status "$PM2_APP"
     exit 0

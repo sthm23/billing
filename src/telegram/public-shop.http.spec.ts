@@ -19,6 +19,7 @@ import { OrderService } from '@order/order.service';
 import { UserService } from '@user/user.service';
 import { RentalCleaningService } from '../rental/rental-cleaning.service';
 import { RentalService } from '../rental/rental.service';
+import { OnlineOrderNotifier } from './online-order-notifier.service';
 import { OnlineOrderService } from './online-order.service';
 import { PublicShopService } from './public-shop.service';
 import { StoreTelegramBotService } from './store-telegram-bot.service';
@@ -138,6 +139,7 @@ describe('Public shop API over HTTP', () => {
     const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
     const LOGGED = [
       TelegramBotClient,
+      OnlineOrderNotifier,
       StoreTelegramBotService,
       TelegramWebhookService,
       TelegramShopGuard,

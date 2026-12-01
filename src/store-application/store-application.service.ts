@@ -3,7 +3,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import type { Prisma } from '@generated/client';
 import { BusinessKind, StoreApplicationStatus } from '@generated/enums';
@@ -15,6 +14,8 @@ import {
   newSecret,
   secretMatches,
 } from './application-secrets';
+import { PlatformBotConfig } from './platform-bot.config';
+import { PlatformBotService } from './platform-bot.service';
 import type {
   CreateStoreApplicationDto,
   UpdateStoreApplicationDto,
@@ -34,7 +35,6 @@ const PASSWORD_SALT_ROUNDS = 10;
 const STATUS_TOKEN_BYTES = 32;
 const START_CODE_BYTES = 16;
 const SUGGESTIONS = 3;
-const DEFAULT_BOT_USERNAME = 'sthm23_bot';
 /** Serializes the «one PENDING application per phone / login» checks of all requests */
 const APPLICATION_LOCK_KEY = 7_001;
 
@@ -90,7 +90,8 @@ export interface ApplicationStatusView {
 export class StoreApplicationService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService,
+    private readonly bot: PlatformBotConfig,
+    private readonly platformBot: PlatformBotService,
     @InjectPinoLogger(StoreApplicationService.name)
     private readonly logger: PinoLogger,
   ) {}
@@ -125,6 +126,12 @@ export class StoreApplicationService {
       { applicationId: created.id, number: created.number },
       'Store application received',
     );
+    // Not awaited: the answer to the applicant must not wait for Telegram (it never throws)
+    void this.platformBot.notifyNewApplication({
+      number: created.number,
+      storeName: form.storeName,
+      ownerFullName: form.ownerFullName,
+    });
 
     return {
       id: created.id,
@@ -227,6 +234,11 @@ export class StoreApplicationService {
       { applicationId: id, number: app.number },
       'Store application resubmitted',
     );
+    void this.platformBot.notifyResubmitted({
+      number: app.number,
+      storeName: changes.storeName ?? app.storeName,
+      ownerFullName: changes.ownerFullName ?? app.ownerFullName,
+    });
 
     return this.getStatus(id, statusToken);
   }
@@ -327,11 +339,7 @@ export class StoreApplicationService {
   }
 
   private botLink(startCode: string): string {
-    const bot =
-      this.config.get<string>('TELEGRAM_PLATFORM_BOT_USERNAME') ??
-      DEFAULT_BOT_USERNAME;
-
-    return `https://t.me/${bot}?start=${startCode}`;
+    return this.bot.startLink(startCode);
   }
 }
 

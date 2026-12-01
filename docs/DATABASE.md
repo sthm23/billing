@@ -1480,9 +1480,9 @@ model StoreApplication {
   comment          String?
   startCode        String                 @unique  // код ссылки на бота (?start=<startCode>), этап 2
   statusTokenHash  String                 // sha256 токена статуса; сам токен не хранится
-  telegramChatId   String?                // этап 2
-  telegramUsername String?                // этап 2
-  phoneVerifiedAt  DateTime?              // этап 2; сбрасывается при смене телефона в PATCH
+  telegramChatId   String?                // этап 2: пишет платформенный бот при /start <startCode>
+  telegramUsername String?                // этап 2: пишет бот
+  phoneVerifiedAt  DateTime?              // этап 2: ставит бот при своём контакте с тем же номером; сбрасывается при смене телефона в PATCH
   rejectReason     String?
   rejectFields     String[]               // поля формы, которые нужно исправить
   reviewedById     String?                // этап 3
@@ -1493,6 +1493,7 @@ model StoreApplication {
   createdAt        DateTime               @default(now())
   updatedAt        DateTime               @updatedAt
 
+  @@index([telegramChatId])  // этап 2: поиск заявки по чату бота
   @@map("store_applications")
 }
 ```

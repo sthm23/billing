@@ -1,5 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PlatformBotConfig } from './platform-bot.config';
+import { PlatformBotService } from './platform-bot.service';
 import { Test } from '@nestjs/testing';
 import { getLoggerToken } from 'nestjs-pino';
 import { BusinessKind, StoreApplicationStatus } from '@generated/enums';
@@ -83,6 +85,10 @@ describe('StoreApplicationService', () => {
     $transaction: jest.fn(),
   };
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const platformBot = {
+    notifyNewApplication: jest.fn().mockResolvedValue(undefined),
+    notifyResubmitted: jest.fn().mockResolvedValue(undefined),
+  };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -94,11 +100,15 @@ describe('StoreApplicationService', () => {
     prisma.storeApplication.findMany.mockResolvedValue([]);
     prisma.authAccount.findMany.mockResolvedValue([]);
     prisma.storeApplication.create.mockResolvedValue({ id: ID, number: 1042 });
+    platformBot.notifyNewApplication.mockResolvedValue(undefined);
+    platformBot.notifyResubmitted.mockResolvedValue(undefined);
 
     const module = await Test.createTestingModule({
       providers: [
         StoreApplicationService,
         { provide: PrismaService, useValue: prisma },
+        PlatformBotConfig,
+        { provide: PlatformBotService, useValue: platformBot },
         { provide: ConfigService, useValue: { get: () => undefined } },
         {
           provide: getLoggerToken(StoreApplicationService.name),
@@ -149,6 +159,26 @@ describe('StoreApplicationService', () => {
         response: { code: APPLICATION_ERROR.PENDING },
       });
       expect(prisma.storeApplication.create).not.toHaveBeenCalled();
+    });
+
+    it('tells the admin chat about a new application (without waiting for Telegram)', async () => {
+      platformBot.notifyNewApplication.mockReturnValue(new Promise(() => {}));
+
+      await expect(service.create(dto())).resolves.toBeDefined();
+
+      expect(platformBot.notifyNewApplication).toHaveBeenCalledWith({
+        number: 1042,
+        storeName: 'Ёғоч',
+        ownerFullName: 'Тухтамишев Санжар',
+      });
+    });
+
+    it('does not notify when the application is refused', async () => {
+      prisma.storeApplication.findFirst.mockResolvedValue({ id: 'other' });
+
+      await service.create(dto()).catch(() => undefined);
+
+      expect(platformBot.notifyNewApplication).not.toHaveBeenCalled();
     });
 
     it('serializes the checks with an advisory lock inside the transaction', async () => {
@@ -333,6 +363,16 @@ describe('StoreApplicationService', () => {
       // No new password and the same phone: the old hash and the verification stay
       expect(call.data).not.toHaveProperty('passwordHash');
       expect(call.data).not.toHaveProperty('phoneVerifiedAt');
+    });
+
+    it('tells the admin chat about a resubmitted application', async () => {
+      prisma.storeApplication.findUnique.mockResolvedValue(rejected());
+
+      await service.update(ID, TOKEN, { storeName: 'Ёғоч Plus' });
+
+      expect(platformBot.notifyResubmitted).toHaveBeenCalledWith(
+        expect.objectContaining({ number: 1042, storeName: 'Ёғоч Plus' }),
+      );
     });
 
     it('re-hashes a new password and drops the phone confirmation when the phone changes', async () => {
