@@ -1,6 +1,6 @@
 # Регистрация магазина с экрана входа — план
 
-> Статус: Этап 1 (модель backend + публичный API) сделан 2026-12-01, миграция не применена и не выложена. Этап 2 (платформенный бот) сделан 2026-12-01 — код + тесты, **не выложен, вебхук НЕ установлен**; ручные шаги владельца — в этапе 2. Этапы 3–7 не начаты.
+> Статус: Этап 1 (модель backend + публичный API) сделан 2026-12-01, миграция не применена и не выложена. Этап 2 (платформенный бот) сделан 2026-12-01 — код + тесты, **не выложен, вебхук НЕ установлен**; ручные шаги владельца — в этапе 2. Этап 3 (админ-API: список / карточка / одобрить / отклонить + уведомления заявителю) сделан 2026-12-02 (backend), **не выложен**, мобильного UI нет — одобрить можно только через API. Этап 4 (мобила: заявитель) сделан 2026-12-02 — не проверен на устройстве, не выложен. Этапы 1–4 сделаны; этапы 5–7 не начаты.
 > Раньше: **план, кода нет** (2026-12-01). Решения владельца — в разделе «Решения».
 > Дизайн: канвас «My Billing — Mobile», страница «Вход» → артборды `Register`, `RegisterSent`, `RegisterApproved`, `RegisterRejected` (+ тёмные), `OwnerStart`.
 > Сейчас: на экране входа ссылка «Зарегистрироваться» **выключена** (`LoginPage.tsx`), в админке вкладка «Заявки» — заглушка «скоро» (`AdminShopsScreen.tsx`). `POST /signup` удалён 2026-11-13 (`docs/security.md`, дыра 1), самостоятельной регистрации нет.
@@ -35,7 +35,7 @@
 | Публичные эндпоинты заявки | ❌ | `POST/GET/PATCH /public/store-applications*` + лимиты |
 | Общий Telegram-бот `@sthm23_bot` | ❌ (есть только боты магазинов: `TelegramBotClient`, шифрование токенов, вебхук-контроллер) | Платформенный бот: вебхук, `/start <код>`, запрос контакта, уведомления |
 | SMS | ❌ | **Не делаем** (решение) |
-| Экраны регистрации на мобиле | ❌ | форма, статус, ссылка на логине |
+| Экраны регистрации на мобиле | ✅ (этап 4, 2026-12-02) | форма, статус, ссылка на логине |
 | Экран `OwnerStart` (чек-лист первого входа) | ❌ | вне объёма, отдельным этапом (см. 7) |
 | Справочник регионов | ✅ `billing/src/telegram/uz-regions.ts` | использовать для поля «Город» |
 | Лимиты запросов | ✅ `@nestjs/throttler` (только login/refresh/ассистент/витрина) | новый лимит на публичную заявку — **исключение из правила «throttle не добавлять без решения»; нужно одобрение** (см. вопрос 1) |
@@ -127,7 +127,7 @@
 
 ### Этап 2 — платформенный бот `@sthm23_bot` (backend + ручные шаги) — ✅ код и тесты сделаны 2026-12-01 (287 тестов в `src/store-application` + `src/telegram`); НЕ выложен, вебхук НЕ установлен
 - **Сделано**: `src/store-application/platform-bot.{config,service,controller,texts}.ts`; публичный `POST /api/telegram-platform/webhook` (заголовок `X-Telegram-Bot-Api-Secret-Token`, неверный → 403, бот не настроен → 404, иначе всегда 200); `/start <code>` привязывает чат, контакт подтверждает телефон (`contact.user_id == from.id` + номер = `ownerPhone`); уведомления в админ-группу (новая / повторная заявка, телефон подтверждён; без телефона/адреса/ИНН); `TelegramBotClient.sendWithMarkup`; индекс `@@index([telegramChatId])` в той же миграции `20261201120000_store_applications`; вебхук ставит скрипт `npm run platform-bot:webhook` (`tools/platform-bot/set-webhook.ts`), его вызывает `deploy.sh` в конце каждого деплоя (идемпотентно, пропускается без токена/секрета, деплой не роняет); шаблон переменных — `.env.example`, не старт приложения; env опциональны для старта (без токена и секрета бот молчит, заявки принимаются).
-- **Ушло в этап 3**: уведомления заявителю об одобрении / отклонении — им нужны эндпоинты approve / reject.
+- **Ушло в этап 3** (сделано там): уведомления заявителю об одобрении / отклонении — им нужны эндпоинты approve / reject.
 - **Осталось вручную (владелец)**: (1) создать `@sthm23_bot` в BotFather; (2) создать приватную админ-группу и добавить в неё бота; (3) прописать 4 env в `.env` сервера (`TELEGRAM_PLATFORM_BOT_TOKEN`, `TELEGRAM_PLATFORM_WEBHOOK_SECRET`, `PLATFORM_ADMIN_CHAT_ID`, `TELEGRAM_PLATFORM_BOT_USERNAME`); (4) выложить backend обычным CI/CD — миграция и установка вебхука выполняются в `deploy.sh` сами. Шаги (1)–(2) владелец уже сделал 2026-12-02; остаётся (3).
 - Исходный план этапа:
 - **Ручное (владелец)**: создать бота в BotFather, выдать токен; задать env `TELEGRAM_PLATFORM_BOT_TOKEN`, `TELEGRAM_PLATFORM_WEBHOOK_SECRET`, `PLATFORM_ADMIN_CHAT_ID` (чат/группа админа); без них фича отвечает 503 (как `TELEGRAM_NOT_CONFIGURED`).
@@ -136,13 +136,27 @@
 - Уведомления: админу — «Новая заявка № …, магазин …, телефон подтверждён/нет»; заявителю — одобрено (логин) / отклонено (причина). Ошибка Telegram не должна ломать одобрение/отклонение (логировать, показать админу флаг «уведомление не доставлено»).
 - Тесты: проверка контакта (чужой контакт, чужой номер), повторный `start`, неизвестный код.
 
-### Этап 3 — админ-API (backend)
+### Этап 3 — админ-API (backend) — ✅ сделан 2026-12-02 (миграция та же, не применена; 32 + 17 новых тестов: `src/admin/admin-store-applications.service.spec.ts`, `.http.spec.ts` с настоящим `AdminGuard`); НЕ выложен
+**Сделано** (контракты — `docs/api-map.md` → «Admin Store Applications»):
+- `src/admin/admin-store-applications.{controller,service}.ts`, `dto/admin-store-application.dto.ts`; `AuthJWTGuard + AdminGuard`, `ValidationPipe({ transform: true })`; в `AdminModule` зарегистрирован **до** `AdminController` (маршрут `admin/store-applications` не должен попасть в `admin/:id`); `AdminModule` импортирует `StoreApplicationModule` (`PlatformBotService`).
+- `GET /admin/store-applications` (`status`, `search` — название / имя / телефон / номер «A-1042» или «1042», `pageSize` 5–30, `currentPage`; PENDING — старые первыми, остальные — новые первыми; в ответе `counts`), **доп. маршрут `GET /admin/store-applications/counts`** (бейдж вкладки), `GET /admin/store-applications/:id` (карточка + `loginTaken`, `account { state, store, customerOrders }`, `canApprove`, `blockReason`; без `passwordHash` / хэша токена / `startCode`).
+- `POST …/:id/approve`: тело = форма «Новый магазин» без владельца + **необязательный `login`** (переопределяет запрошенный). Одна транзакция: claim `PENDING → APPROVED` → аккаунт по телефону (перечитывается внутри) → `AdminStoresService.createStoreForOwner` → `storeId` / `approvedUserId` / `userOutcome`, `passwordHash` очищается. Правила §4а: нет аккаунта → создать (`CREATED`); клиент без логина → повысить того же `User` (`UPGRADED_CUSTOMER`, только с подтверждённым телефоном, сессии отозваны); сотрудник → 409 `ACCOUNT_NOT_ELIGIBLE` `STAFF`; есть свой логин → `HAS_LOGIN`; админ → `ADMIN`; телефон не подтверждён → `PHONE_NOT_VERIFIED`; логин занят → 409 `LOGIN_TAKEN`; уже решена → 409 `APPLICATION_NOT_PENDING`.
+- `POST …/:id/reject`: `{ reason (≤ 500, обязателен), fields? }` → REJECTED.
+- **Флаг `applicantNotice`** в ответе approve / reject: `SENT` | `NO_CHAT` | `FAILED` (ошибка Telegram решение не ломает). Бот шлёт заявителю логин (не пароль) или причину отказа, ru/uz по `telegramLanguage` (новое поле, записывается при `/start`; в ту же миграцию).
+- Рефакторинг `AdminStoresService.create` (поведение прежнее): публичные `assertStoreInput(dto)` и `createStoreForOwner(tx, dto, ownerId, admin)`; DTO `NewStoreDetailsDto` ← `CreateAdminStoreDto` (+ `owner`).
+- **Для мобильного экрана админа (этап 5)** опираться на pre-flight состояние карточки (`account.state`, `canApprove`, `blockReason`), а не пересчитывать правила на клиенте.
+
+**Исходный план этапа:**
 - `GET /admin/store-applications?status&search&page` + `GET /admin/store-applications/counts` (для бейджа вкладки), `GET /admin/store-applications/:id` — `AuthJWTGuard + AdminGuard`.
 - `POST /admin/store-applications/:id/approve`: тело = поля `CreateAdminStoreDto` без `owner.password`; в **одной транзакции** создаёт магазин (рефакторинг `AdminStoresService.create` → общий метод, принимающий `passwordHash`/`tx`), помечает заявку APPROVED (`storeId`, `reviewedById/At`). Правила для уже существующего телефона — раздел 4а (создать / повысить клиента / запретить). Повторное одобрение → 409; не PENDING → 400. Ответ `GET …/:id` даёт админу `accountState` (`NEW` | `CUSTOMER` | `CUSTOMER_WITH_LOGIN` | `STAFF` + название магазина) и `canApprove`.
 - `POST /admin/store-applications/:id/reject`: `{ reason (текст, обязательный), fields: ('name'|'address'|'inn'|'phone'|'login'|…)[] }` → REJECTED + уведомление.
 - Тесты: гонка двойного одобрения, откат транзакции при конфликте логина, права (не-ADMIN → 403).
 
-### Этап 4 — мобила: заявитель
+### Этап 4 — мобила: заявитель — ✅ сделан 2026-12-02 (`tsc` чисто, `expo export --platform web` собирается; не проверен на устройстве, не выложен)
+**Что сделано**: маршруты `register` / `register-status` в группе неавторизованных; `screens/register/RegisterScreen.tsx` (`?edit=1` — правка) и `RegisterStatusScreen.tsx` (`?duplicate=1` — заявка по телефону уже на проверке, токена нет); `services/store-application/`; `libs/application-storage.ts` (токен в SecureStore, на web — AsyncStorage); `/public/store-applications` в `PUBLIC_ENDPOINTS`; ключи `register.*` (ru/uz/en); ссылка «Зарегистрироваться» включена, плашка сохранённой заявки на логине. Подробности: `billing-mobile/AGENTS.md` → «Store registration (applicant)».
+**Принятые решения**: блок SMS/Telegram из дизайна не делаем (только Telegram, карточка «Ответ придёт в Telegram»); «Город» — Select из кодов регионов `uz-regions.ts`; при `LOGIN_TAKEN` показываем свободные логины чипами; плашка заявки на экране входа (в т.ч. подтверждённой — логин подставляется, заявка стирается после входа); бот открывается автоматически только на native, на web — кнопкой на экране статуса.
+
+Исходный план:
 - Включить ссылку «Зарегистрироваться» (`LoginPage.tsx`), убрать `disabled` и «скоро».
 - Маршруты в группе неавторизованных (`Stack.Protected guard={Unauthenticated}`): `register`, `register-status`; тонкие обёртки над `screens/register/RegisterScreen.tsx` и `RegisterStatusScreen.tsx`.
 - Сервис `services/store-application/` (service + queries + types): `useCreateStoreApplication`, `useStoreApplicationStatus(id)` (refetchInterval 30 с), `useUpdateStoreApplication`; локальное хранилище `{ id, statusToken }` (`libs/`, как `token-storage.ts`).
