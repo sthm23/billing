@@ -39,6 +39,7 @@ import {
   staffWarehouseIds,
 } from '@shared/helper/role.helper';
 import { resolvePaymentCashbox } from '../cashbox/payment-cashbox';
+import { OnlineOrderNotifier } from '../telegram/online-order-notifier.service';
 import { SOLD_ORDER_FILTER } from './entities/sold-order.filter';
 import { assertWarehouseAccess } from '@shared/helper/warehouse-access.helper';
 
@@ -47,6 +48,7 @@ export class OrderService {
   constructor(
     private readonly prisma: PrismaService,
     @InjectPinoLogger(OrderService.name) private readonly logger: PinoLogger,
+    private readonly onlineNotifier: OnlineOrderNotifier,
   ) {}
   async create(createOrderDto: CreateOrderDto, user: CurrentUser) {
     this.logger.debug(
@@ -1535,6 +1537,8 @@ export class OrderService {
         data: { status: OrderStatus.CANCELLED },
       });
       this.logger.info({ orderId: id }, 'Order cancelled');
+      // A Telegram-shop order: the bot tells the customer (never fails the cancel)
+      await this.onlineNotifier.orderCancelled(id);
       return result;
     } catch (error: any) {
       this.logger.error(

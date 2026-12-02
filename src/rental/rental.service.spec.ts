@@ -22,6 +22,7 @@ import type { CurrentUser } from '@auth/models/auth.model';
 import { CreateRentalDto } from './dto/create-rental.dto';
 import { RentalAvailabilityService } from './rental-availability.service';
 import { addLocalDays, rentalBoundary, todayLocalDate } from './rental-days';
+import { OnlineOrderNotifier } from '../telegram/online-order-notifier.service';
 import { RentalService } from './rental.service';
 
 const STORE = '11111111-1111-4111-8111-111111111111';
@@ -137,6 +138,7 @@ describe('RentalService', () => {
     warn: jest.fn(),
     error: jest.fn(),
   };
+  const notifier = { orderCancelled: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -179,6 +181,7 @@ describe('RentalService', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: RentalAvailabilityService, useValue: availability },
         { provide: getLoggerToken(RentalService.name), useValue: logger },
+        { provide: OnlineOrderNotifier, useValue: notifier },
       ],
     }).compile();
 
@@ -686,7 +689,10 @@ describe('RentalService', () => {
                 quantity: 2,
                 variant: {
                   id: DRESS,
-                  product: { name: 'Aurora', images: [{ key: 'products/s/a.jpg' }] },
+                  product: {
+                    name: 'Aurora',
+                    images: [{ key: 'products/s/a.jpg' }],
+                  },
                 },
               },
             ],
@@ -1277,6 +1283,16 @@ describe('RentalService', () => {
         service.cancel(RENTAL, { refundAmount: 0 }, makeUser(StaffRole.OWNER)),
       ).rejects.toThrow('Only a booked rental');
       expect(prisma.order.update).not.toHaveBeenCalled();
+      expect(notifier.orderCancelled).not.toHaveBeenCalled();
+    });
+
+    it('tells the Telegram customer after the cancel, by the rental order', async () => {
+      await service.cancel(
+        RENTAL,
+        { refundAmount: 0 },
+        makeUser(StaffRole.OWNER),
+      );
+      expect(notifier.orderCancelled).toHaveBeenCalledWith(ORDER);
     });
 
     it('cancels without a refund and without a cashbox', async () => {

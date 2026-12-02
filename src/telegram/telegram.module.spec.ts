@@ -9,6 +9,7 @@ import { OrderService } from '@order/order.service';
 import { UserService } from '@user/user.service';
 import { RentalCleaningService } from '../rental/rental-cleaning.service';
 import { RentalService } from '../rental/rental.service';
+import { OnlineOrderNotifier } from './online-order-notifier.service';
 import { OnlineOrderService } from './online-order.service';
 import { PublicShopController } from './public-shop.controller';
 import { PublicShopService } from './public-shop.service';
@@ -24,6 +25,7 @@ import { TokenCryptoService } from './token-crypto.service';
 const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 const LOGGED = [
   TelegramBotClient,
+  OnlineOrderNotifier,
   StoreTelegramBotService,
   TelegramWebhookService,
   TelegramShopGuard,

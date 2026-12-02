@@ -25,6 +25,7 @@ import {
 import {
   AdminStoreListParams,
   CreateAdminStoreDto,
+  NewStoreInput,
   ResumeStoreDto,
   SuspendStoreDto,
   UpdateAdminStoreDto,
@@ -395,6 +396,67 @@ export class AdminStoresService {
     dto: CreateAdminStoreDto,
     admin: CurrentUser,
   ): Promise<AdminStoreDetails> {
+    await this.assertStoreInput(dto);
+
+    const taken = await this.prisma.user.findFirst({
+      where: {
+        OR: [{ phone: dto.owner.phone }, { auth: { login: dto.owner.login } }],
+      },
+      select: { id: true },
+    });
+    if (taken) {
+      this.logger.warn(
+        { login: dto.owner.login },
+        'Store creation rejected: login or phone already exists',
+      );
+      throw new ConflictException('Login or phone is already taken');
+    }
+
+    const passwordHash = await HashingHelper.hash(dto.owner.password, 10);
+
+    let storeId: string;
+    try {
+      storeId = await this.prisma.$transaction(async (tx) => {
+        const owner = await tx.user.create({
+          data: {
+            fullName: dto.owner.fullName,
+            phone: dto.owner.phone,
+            role: UserRole.OWNER,
+            type: UserType.STAFF,
+            auth: { create: { login: dto.owner.login, passwordHash } },
+          },
+          select: { id: true },
+        });
+
+        return this.createStoreForOwner(tx, dto, owner.id, admin);
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException('Login or phone is already taken');
+      }
+      this.logger.error(
+        { login: dto.owner.login, err: (error as Error).message },
+        'Failed to create store',
+      );
+      throw error;
+    }
+
+    this.logger.info(
+      { storeId, adminId: admin.id, login: dto.owner.login },
+      'Store created by admin',
+    );
+
+    return this.findOne(storeId);
+  }
+
+  /**
+   * Rules every new store must satisfy, whoever creates it (an admin directly, or from an
+   * approved application): sales or rental on, a direction category, existing attributes.
+   */
+  async assertStoreInput(dto: NewStoreInput): Promise<void> {
     if (!dto.salesEnabled && !dto.rentalEnabled) {
       throw new BadRequestException(
         'A store must have sales or rental enabled',
@@ -418,110 +480,71 @@ export class AdminStoresService {
         throw new BadRequestException('Attribute not found');
       }
     }
+  }
 
-    const taken = await this.prisma.user.findFirst({
-      where: {
-        OR: [{ phone: dto.owner.phone }, { auth: { login: dto.owner.login } }],
+  /**
+   * The store (TRIAL for TRIAL_MONTHS), its first warehouse and the owner's Staff record,
+   * for an owner User that already exists. Runs inside the caller's transaction; the caller
+   * has called assertStoreInput. Returns the store id.
+   */
+  async createStoreForOwner(
+    tx: Prisma.TransactionClient,
+    dto: NewStoreInput,
+    ownerId: string,
+    admin: CurrentUser,
+  ): Promise<string> {
+    const now = new Date();
+    const brandIds = await this.upsertBrands(tx, dto.brandNames ?? []);
+    const newAttributeIds = await this.upsertAttributes(
+      tx,
+      dto.newAttributes ?? [],
+    );
+    const allAttributeIds = [
+      ...new Set([...(dto.attributeIds ?? []), ...newAttributeIds]),
+    ];
+
+    const store = await tx.store.create({
+      data: {
+        name: dto.name,
+        ownerId,
+        createdBy: admin.id,
+        status: StoreStatus.TRIAL,
+        trialEndsAt: addMonths(now, TRIAL_MONTHS),
+        salesEnabled: dto.salesEnabled,
+        rentalEnabled: dto.rentalEnabled,
+        orderAssistantEnabled: dto.orderAssistantEnabled ?? false,
+        telegramShopEnabled: dto.telegramShopEnabled ?? false,
+        address: dto.address ?? null,
+        inn: dto.inn ?? null,
+        note: dto.note ?? null,
+        categories: { create: { categoryId: dto.categoryId } },
+        brands: {
+          createMany: { data: brandIds.map((brandId) => ({ brandId })) },
+        },
+        attributes: {
+          createMany: {
+            data: allAttributeIds.map((attributeId) => ({ attributeId })),
+          },
+        },
       },
       select: { id: true },
     });
-    if (taken) {
-      this.logger.warn(
-        { login: dto.owner.login },
-        'Store creation rejected: login or phone already exists',
-      );
-      throw new ConflictException('Login or phone is already taken');
-    }
 
-    const passwordHash = await HashingHelper.hash(dto.owner.password, 10);
-    const now = new Date();
+    const warehouse = await tx.warehouse.create({
+      data: { name: dto.warehouseName, storeId: store.id },
+      select: { id: true },
+    });
 
-    let storeId: string;
-    try {
-      storeId = await this.prisma.$transaction(async (tx) => {
-        const owner = await tx.user.create({
-          data: {
-            fullName: dto.owner.fullName,
-            phone: dto.owner.phone,
-            role: UserRole.OWNER,
-            type: UserType.STAFF,
-            auth: { create: { login: dto.owner.login, passwordHash } },
-          },
-          select: { id: true },
-        });
+    await tx.staff.create({
+      data: {
+        userId: ownerId,
+        storeId: store.id,
+        role: StaffRole.OWNER,
+        warehouse: { create: { warehouseId: warehouse.id } },
+      },
+    });
 
-        const brandIds = await this.upsertBrands(tx, dto.brandNames ?? []);
-        const newAttributeIds = await this.upsertAttributes(
-          tx,
-          dto.newAttributes ?? [],
-        );
-        const allAttributeIds = [
-          ...new Set([...attributeIds, ...newAttributeIds]),
-        ];
-
-        const store = await tx.store.create({
-          data: {
-            name: dto.name,
-            ownerId: owner.id,
-            createdBy: admin.id,
-            status: StoreStatus.TRIAL,
-            trialEndsAt: addMonths(now, TRIAL_MONTHS),
-            salesEnabled: dto.salesEnabled,
-            rentalEnabled: dto.rentalEnabled,
-            orderAssistantEnabled: dto.orderAssistantEnabled ?? false,
-            telegramShopEnabled: dto.telegramShopEnabled ?? false,
-            address: dto.address ?? null,
-            inn: dto.inn ?? null,
-            note: dto.note ?? null,
-            categories: { create: { categoryId: category.id } },
-            brands: {
-              createMany: { data: brandIds.map((brandId) => ({ brandId })) },
-            },
-            attributes: {
-              createMany: {
-                data: allAttributeIds.map((attributeId) => ({ attributeId })),
-              },
-            },
-          },
-          select: { id: true },
-        });
-
-        const warehouse = await tx.warehouse.create({
-          data: { name: dto.warehouseName, storeId: store.id },
-          select: { id: true },
-        });
-
-        await tx.staff.create({
-          data: {
-            userId: owner.id,
-            storeId: store.id,
-            role: StaffRole.OWNER,
-            warehouse: { create: { warehouseId: warehouse.id } },
-          },
-        });
-
-        return store.id;
-      });
-    } catch (error: unknown) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('Login or phone is already taken');
-      }
-      this.logger.error(
-        { login: dto.owner.login, err: (error as Error).message },
-        'Failed to create store',
-      );
-      throw error;
-    }
-
-    this.logger.info(
-      { storeId, adminId: admin.id, login: dto.owner.login },
-      'Store created by admin',
-    );
-
-    return this.findOne(storeId);
+    return store.id;
   }
 
   async update(

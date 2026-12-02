@@ -10,7 +10,7 @@
 - **ORM**: Prisma 6
 - **Database**: PostgreSQL 17
 - **Auth**: JWT (access + refresh tokens) via Passport; access token bound to its `RefreshSession` (`sid`)
-- **Rate limiting**: `@nestjs/throttler` ^6.7.1 — auth routes, order assistant and the public Telegram shop routes (`src/auth/auth-throttle.ts`)
+- **Rate limiting**: `@nestjs/throttler` ^6.7.1 — auth routes, order assistant, the public Telegram shop routes and the public store application routes (`src/auth/auth-throttle.ts`)
 - **File Storage**: Uztelecom Object Storage (S3-compatible, `@aws-sdk/client-s3` with `S3_ENDPOINT`); product photos only, presigned PUT — see `docs/security.md` → File Uploads and S3
 - **Container**: Docker Compose for PostgreSQL
 
@@ -40,7 +40,7 @@ This application is the **source of truth for business logic**.
 src/
 ├── auth/              # JWT authentication (login, refresh, logout)
 ├── user/              # User management (CUSTOMER, STAFF)
-├── admin/             # Admin operations (only ADMIN role); admin-stores.* — /admin/stores (store list/card, create with new owner, suspend/resume, connect/disconnect brands and attributes), admin-catalog.* — /admin/catalog (brand/attribute dictionary search; `findOrCreateBrand` / `findAttributeByName` shared with store create)
+├── admin/             # Admin operations (only ADMIN role); admin-stores.* — /admin/stores (store list/card, create with new owner, suspend/resume, connect/disconnect brands and attributes; `AdminStoresService.assertStoreInput(dto)` + `createStoreForOwner(tx, dto, ownerId, admin)` hold the shared store-creation logic, DTO split `NewStoreDetailsDto` ← `CreateAdminStoreDto` (+ `owner`)), admin-store-applications.* (+ `dto/admin-store-application.dto.ts`, 2026-12-02) — /admin/store-applications (list / counts / card, approve = one transaction: claim → account by phone → `createStoreForOwner`, reject; registered in `AdminModule` BEFORE `AdminController` so `admin/store-applications` is not caught by `admin/:id`; imports `StoreApplicationModule` for `PlatformBotService`), admin-catalog.* — /admin/catalog (brand/attribute dictionary search; `findOrCreateBrand` / `findAttributeByName` shared with store create)
 ├── store/             # Store management
 ├── warehouse/         # Warehouse management, inventory movements
 ├── product/           # Products and variants (SKU)
@@ -51,7 +51,8 @@ src/
 ├── category-attributes/ # Categories, brands, attributes, tags
 ├── order-assistant/   # Voice / text order assistant: audio → text (stt.client → local STT service), text → candidate variants, learned aliases, voice samples kept with store consent (voice-sample.service: private bucket, daily 12-month sweep) (docs/voice-order/); engine/ is pure TS
 ├── dashboard/         # Owner dashboard (GET /dashboard/summary · team · activity): store owner only, read-only live aggregation, event-dated (docs/dashboard/PLAN.md, ../docs/features/dashboard.md)
-├── telegram/          # Telegram shop, stages 2–4: staff requests /online-orders (OWNER / MANAGER / SELLER, JWT; online-orders.controller + online-order.service: list, card with per-warehouse availability, confirm → normal HOLD sale order, channel ONLINE, via `OrderService` + `UserService.ensureStoreCustomer`, atomic NEW→CONFIRMED claim; reject; customer told through the shop's bot); /telegram-shop/bot (OWNER + ADMIN, JWT), the PUBLIC webhook /telegram-shop/webhook/:slug (secret header, not JWT) and the PUBLIC shop API /public/tg/:slug/* (catalog + create request; `Authorization: tma <initData>` verified by telegram-shop.guard with the shop's bot token, store from the slug only; public-shop.*, init-data.ts, uz-regions.ts; rental catalog `/public/tg/:slug/rental/*` — public-rental.service, rental-period.ts, uses `RentalAvailabilityService` from `RentalModule`); bot tokens encrypted AES-256-GCM (token-crypto.service), Bot API client (telegram-bot.client) (docs/telegram-shop/PLAN.md, ../docs/api-map.md → Telegram Shop Module)
+├── telegram/          # Telegram shop, stages 2–4: staff requests /online-orders (OWNER / MANAGER / SELLER, JWT; online-orders.controller + online-order.service: list, card with per-warehouse availability, confirm → normal HOLD sale order, channel ONLINE, via `OrderService` + `UserService.ensureStoreCustomer`, atomic NEW→CONFIRMED claim; reject; customer told through the shop's bot); /telegram-shop/bot (OWNER + ADMIN, JWT), the PUBLIC webhook /telegram-shop/webhook/:slug (secret header, not JWT) and the PUBLIC shop API /public/tg/:slug/* (catalog + create request; `Authorization: tma <initData>` verified by telegram-shop.guard with the shop's bot token, store from the slug only; public-shop.*, init-data.ts, uz-regions.ts; rental catalog `/public/tg/:slug/rental/*` — public-rental.service, rental-period.ts, uses `RentalAvailabilityService` from `RentalModule`); bot tokens encrypted AES-256-GCM (token-crypto.service), Bot API client (telegram-bot.client); `TelegramNotifyModule` (2026-12-01, leaf module: `TelegramConfig`, `TokenCryptoService`, `TelegramBotClient`, `OnlineOrderNotifier`; imported by `OrderModule` / `RentalModule` and re-exported by `TelegramModule` — avoids an Order/Rental ↔ Telegram cycle); `OnlineOrderNotifier.orderCancelled(orderId)` tells an ONLINE order's customer about a cancel (best effort, called by `OrderService.remove` and `RentalService.cancel`) (docs/telegram-shop/PLAN.md, ../docs/api-map.md → Telegram Shop Module)
+├── store-application/ # Store self-registration applications, stages 1–3 (2026-12-01 / 2026-12-02; approval / rejection lives in `admin/`, stage 3 — `PlatformBotService.notifyApproved` / `notifyRejected` tell the applicant, ru/uz by `telegramLanguage`, return SENT / NO_CHAT / FAILED, never throw): PUBLIC `/public/store-applications` (POST create, GET status + PATCH fix-a-REJECTED, both with `X-Status-Token`; no JWT); writes only `StoreApplication`, never a User/Store/Staff — those appear only on admin approval (`admin/admin-store-applications.service.ts`). Platform bot `@sthm23_bot` (stage 2): platform-bot.config / .service / .controller / .texts — PUBLIC webhook `POST /api/telegram-platform/webhook` (secret header, not JWT; binds the chat by `/start <startCode>`, confirms the phone from the applicant's own contact, notifies the admin chat); imports `TelegramModule` for `TelegramBotClient` (docs/store-registration/PLAN.md, ../docs/api-map.md → Store Applications)
 ├── file/              # File upload (S3)
 ├── prisma/            # PrismaService, S3Service
 └── shared/            # Guards, decorators, helpers
@@ -204,7 +205,7 @@ type CurrentUser = User & {
 
 **JwtStrategy** (`src/auth/strategy/jwt-access.strategy.ts`) reloads the user on every request **and** requires the token's `sid` session to be active (not revoked, not expired); otherwise 401. Logout and refresh rotation therefore invalidate the old access token at once.
 
-**ThrottlerGuard** (`@nestjs/throttler`, config `src/auth/auth-throttle.ts`, `ThrottlerModule.forRoot` in `AuthModule`) — **not global**, only on `POST /login` (`ip` 30/min + `login` 5/min per IP+login), `GET /refresh` (`@SkipThrottle({ login: true })`, `ip` only) and `/order-assistant/*` (`ip` overridden to 30/min per user id, 2026-11-23). 429 `Too many attempts, try again later`. In-memory counters (single PM2 instance); `main.ts` sets `trust proxy: 'loopback'` so `req.ip` is the client behind local nginx. Do not add it to other routes without a decision. **Approved exception (2026-11-27)**: the public shop routes `/public/tg/:slug/*` (`PublicShopController`) use it **per customer** — `TelegramShopGuard` runs first, then `ThrottlerGuard` with the `ip` throttler overridden by a tracker `slug:telegramUserId` (`src/telegram/public-shop.throttle.ts`; 120 / min reads, 10 / min `POST orders`; `login` skipped).
+**ThrottlerGuard** (`@nestjs/throttler`, config `src/auth/auth-throttle.ts`, `ThrottlerModule.forRoot` in `AuthModule`) — **not global**, only on `POST /login` (`ip` 30/min + `login` 5/min per IP+login), `GET /refresh` (`@SkipThrottle({ login: true })`, `ip` only) and `/order-assistant/*` (`ip` overridden to 30/min per user id, 2026-11-23). 429 `Too many attempts, try again later`. In-memory counters (single PM2 instance); `main.ts` sets `trust proxy: 'loopback'` so `req.ip` is the client behind local nginx. Do not add it to other routes without a decision. **Approved exception (2026-11-27)**: the public shop routes `/public/tg/:slug/*` (`PublicShopController`) use it **per customer** — `TelegramShopGuard` runs first, then `ThrottlerGuard` with the `ip` throttler overridden by a tracker `slug:telegramUserId` (`src/telegram/public-shop.throttle.ts`; 120 / min reads, 10 / min `POST orders`; `login` skipped). **Approved exception (2026-12-01)**: the public store application routes `public/store-applications` (`StoreApplicationController`) use it **per IP** with the `ip` throttler overridden and `login` skipped: `POST` 5 / hour, `PATCH` 10 / hour, `GET` 60 / min.
 
 **Public Routes**: a route without `@UseGuards(AuthJWTGuard)` is public (the guard is not global). `@Public()` is only a marker — no guard reads it. There is no `POST /signup` (removed 2026-11-13).
 
@@ -572,6 +573,17 @@ TELEGRAM_MINIAPP_URL=https://shop.sthm23.uz               # shared Mini App; a s
 TELEGRAM_API_URL=                                         # optional Bot API server; default https://api.telegram.org
 ```
 
+Platform bot (store applications, stage 2; all optional for start-up — without token + secret the bot does not answer, applications are still accepted):
+
+```bash
+TELEGRAM_PLATFORM_BOT_TOKEN=<BotFather token of @sthm23_bot>
+TELEGRAM_PLATFORM_WEBHOOK_SECRET=<A-Za-z0-9_-, 1–256>     # must match X-Telegram-Bot-Api-Secret-Token
+PLATFORM_ADMIN_CHAT_ID=-100...                            # private admin group; the bot must be a member
+TELEGRAM_PLATFORM_BOT_USERNAME=sthm23_bot                 # default; used in the application `botLink` (https://t.me/<username>?start=<startCode>)
+```
+
+`TELEGRAM_WEBHOOK_BASE_URL` is shared with the store bots. The platform webhook is **not** set at API start-up: `deploy.sh` runs `npm run platform-bot:webhook` after the health check of every deploy (skipped when the token / secret are missing in the server `.env`; never fails the deploy). Template of all variables: `.env.example`.
+
 The three required `TELEGRAM_*` variables are optional for startup: when one is missing the API still starts and the Telegram shop answers 503 `TELEGRAM_NOT_CONFIGURED`.
 
 ---
@@ -642,6 +654,9 @@ npm run prisma:generate           # Generate client
 npm run prisma:migrate            # Run migrations
 npm run prisma:seed               # Seed database
 npm run prisma:studio             # Open Prisma Studio
+
+# Deploy
+npm run platform-bot:webhook      # Set the @sthm23_bot webhook (deploy.sh does it on every deploy; by hand only to debug)
 
 # Code Quality
 npm run lint                      # ESLint

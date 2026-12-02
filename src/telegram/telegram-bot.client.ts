@@ -15,6 +15,20 @@ export interface WebAppButton {
   url: string;
 }
 
+/** Reply keyboard with one button that sends the user's own phone contact. */
+export interface ContactRequestKeyboard {
+  keyboard: { text: string; request_contact: true }[][];
+  resize_keyboard: true;
+  one_time_keyboard: true;
+}
+
+/** Hides a reply keyboard. */
+export interface RemoveKeyboard {
+  remove_keyboard: true;
+}
+
+export type ReplyMarkup = ContactRequestKeyboard | RemoveKeyboard;
+
 /** Telegram answered `ok: false` (wrong token, bot blocked, chat not found, …). */
 export class TelegramApiError extends Error {
   constructor(
@@ -108,6 +122,20 @@ export class TelegramBotClient {
             },
           }
         : {}),
+    });
+  }
+
+  /** A message with a reply keyboard (request a contact) or one that hides it. */
+  async sendWithMarkup(
+    token: string,
+    chatId: string | number,
+    text: string,
+    markup?: ReplyMarkup,
+  ): Promise<void> {
+    await this.call(token, 'sendMessage', {
+      chat_id: chatId,
+      text,
+      ...(markup ? { reply_markup: markup } : {}),
     });
   }
 

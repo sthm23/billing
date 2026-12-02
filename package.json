@@ -16,6 +16,7 @@
     "prisma:migrate-prod": "npx prisma migrate deploy",
     "prisma:generate": "npx prisma generate",
     "prisma:seed": "npx prisma db seed",
+    "platform-bot:webhook": "tsx tools/platform-bot/set-webhook.ts",
     "prisma:reset": "npx prisma migrate reset",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",

@@ -126,4 +126,8 @@ export const CUSTOMER_TEXTS = {
   rejected: (number: number, reason: string | null): string =>
     `Заявка №${number} отклонена.${reason ? ` Причина: ${reason}` : ''}\n\n` +
     `№${number}-buyurtma rad etildi.${reason ? ` Sabab: ${reason}` : ''}`,
+  /** The store cancelled the order made from the request; the reason stays inside the store */
+  cancelled: (number: number, storeName: string): string =>
+    `Заказ по заявке №${number} отменён. По вопросам свяжитесь с «${storeName}».\n\n` +
+    `№${number}-buyurtma bekor qilindi. Savollar bo‘lsa, «${storeName}» bilan bog‘laning.`,
 };

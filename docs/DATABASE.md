@@ -16,8 +16,9 @@
 13. [Catalog (Categories, Brands, Attributes)](#catalog)
 14. [Order Assistant](#order-assistant)
 15. [Telegram Shop](#telegram-shop)
-16. [Enums](#enums)
-17. [Индексы и ограничения](#индексы-и-ограничения)
+16. [Store Applications](#store-applications)
+17. [Enums](#enums)
+18. [Индексы и ограничения](#индексы-и-ограничения)
 
 ---
 
@@ -1456,6 +1457,54 @@ model OnlineOrderItem {
 
 ---
 
+## Store Applications
+
+Заявки на регистрацию магазина (`billing/docs/store-registration/PLAN.md`, этап 1, 2026-12-01), миграция `20261201120000_store_applications` (только добавление; создана через `prisma migrate diff`, **на момент записи не применена** — перед запуском нового кода нужен `prisma migrate deploy`). Таблицу пишет только `billing/src/store-application/` (публичное API `/public/store-applications`, `docs/api-map.md`). Публичное API **не создаёт** `User` / `Store` / `Staff`: аккаунт и магазин появляются только при одобрении админом (`POST /admin/store-applications/:id/approve`, этап 3, 2026-12-02, `billing/src/admin/admin-store-applications.service.ts`; не выложено).
+
+### StoreApplication
+
+```prisma
+model StoreApplication {
+  id               String                 @id @default(uuid())
+  number           Int                    @unique @default(autoincrement())  // SERIAL, последовательность начинается с 1001 («A-1001»); при исправлении не меняется
+  status           StoreApplicationStatus @default(PENDING)
+  storeName        String
+  businessKind     BusinessKind
+  city             String                 // код региона (REGION_CODES)
+  address          String
+  inn              String?                // 9 цифр
+  ownerFullName    String
+  ownerPhone       String                 // +998 + 9 цифр
+  login            String                 // ^[A-Za-z0-9._]{3,40}$; уникальность без учёта регистра проверяется в сервисе
+  passwordHash     String                 // bcrypt; наружу не отдаётся; при одобрении очищается (''), хэш остаётся только в новом AuthAccount
+  comment          String?
+  startCode        String                 @unique  // код ссылки на бота (?start=<startCode>), этап 2
+  statusTokenHash  String                 // sha256 токена статуса; сам токен не хранится
+  telegramChatId   String?                // этап 2: пишет платформенный бот при /start <startCode>
+  telegramUsername String?                // этап 2: пишет бот
+  telegramLanguage String?                // этап 3: ru | uz, язык Telegram заявителя; бот пишет при /start; на нём уведомления об одобрении / отказе
+  phoneVerifiedAt  DateTime?              // этап 2: ставит бот при своём контакте с тем же номером; сбрасывается при смене телефона в PATCH
+  rejectReason     String?
+  rejectFields     String[]               // поля формы, которые нужно исправить
+  reviewedById     String?                // этап 3: пишется при одобрении / отказе (id админа)
+  reviewedAt       DateTime?
+  storeId          String?                @unique  // этап 3: созданный магазин, пишется при одобрении
+  approvedUserId   String?                // этап 3: владелец (созданный или повышенный User), пишется при одобрении
+  userOutcome      ApplicationUserOutcome? // этап 3: CREATED | UPGRADED_CUSTOMER, пишется при одобрении
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  @@index([telegramChatId])  // этап 2: поиск заявки по чату бота
+  @@map("store_applications")
+}
+```
+
+- Правила: заявка с телефоном, у которого уже есть PENDING-заявка, не создаётся (409 `APPLICATION_PENDING`); логин не должен быть в `auth_accounts` и в чужой PENDING-заявке (409 `LOGIN_TAKEN`). Проверка и вставка идут в транзакции под `pg_advisory_xact_lock`. Принадлежность телефона существующему аккаунту не проверяется и не раскрывается.
+- Переходы: `PENDING → APPROVED | REJECTED` (этап 3, 2026-12-02: атомарно `updateMany … where status = PENDING`, при одобрении — в одной транзакции с созданием магазина / владельца; `telegramLanguage` добавлено в ту же ещё не применённую миграцию); `REJECTED → PENDING` — PATCH заявителя (атомарно `updateMany … where status = REJECTED`, причина очищается).
+- FK на `Store` / `User` / `Staff` нет: `reviewedById` (id админа), `storeId`, `approvedUserId` — простые строки, заполняются при одобрении (этап 3). Админ может изменить `login` при одобрении.
+
+---
+
 ## Enums
 
 ### UserRole
@@ -1678,6 +1727,35 @@ enum OnlineOrderKind {
 }
 ```
 
+### StoreApplicationStatus
+```prisma
+enum StoreApplicationStatus {
+  PENDING   // Ждёт решения администратора (в том числе после исправления)
+  APPROVED  // Одобрена (этап 3, ещё не реализован)
+  REJECTED  // Отклонена с причиной; заявитель может исправить через PATCH
+}
+```
+
+### BusinessKind
+```prisma
+enum BusinessKind {
+  CLOTHES
+  TOOLS
+  BUILDING
+  RENTAL
+  FOOD
+  OTHER
+}
+```
+
+### ApplicationUserOutcome
+```prisma
+enum ApplicationUserOutcome {
+  CREATED           // при одобрении создан новый User
+  UPGRADED_CUSTOMER // существующий CUSTOMER стал владельцем (этап 3, ещё не реализован)
+}
+```
+
 ---
 
 ## Индексы и ограничения
@@ -1855,5 +1933,5 @@ ORDER BY sm.created_at DESC;
 
 ---
 
-**Последнее обновление**: 2026-11-28 (Telegram-магазин, аренда этап 1: `OnlineOrderKind`, `OnlineOrder.kind/startDate/endDate/plannedDays`); 2026-11-27 (Telegram-магазин, этап 4: как confirm / reject пишут `OnlineOrder`; этап 1: `Store.telegramShopEnabled`, `StoreTelegramBot`, `OnlineOrder`, `OnlineOrderItem`, `OnlineOrderStatus`)  
+**Последнее обновление**: 2026-12-02 (заявки на магазин, этап 3: `StoreApplication.telegramLanguage`, при одобрении пишутся `storeId` / `approvedUserId` / `userOutcome` / `reviewedById/At`, `passwordHash` очищается); 2026-11-28 (Telegram-магазин, аренда этап 1: `OnlineOrderKind`, `OnlineOrder.kind/startDate/endDate/plannedDays`); 2026-11-27 (Telegram-магазин, этап 4: как confirm / reject пишут `OnlineOrder`; этап 1: `Store.telegramShopEnabled`, `StoreTelegramBot`, `OnlineOrder`, `OnlineOrderItem`, `OnlineOrderStatus`)  
 **Версия схемы**: Prisma 6 / PostgreSQL 17

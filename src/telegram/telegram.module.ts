@@ -8,17 +8,15 @@ import { PublicRentalService } from './public-rental.service';
 import { PublicShopController } from './public-shop.controller';
 import { PublicShopService } from './public-shop.service';
 import { StoreTelegramBotService } from './store-telegram-bot.service';
-import { TelegramBotClient } from './telegram-bot.client';
 import { TelegramBotController } from './telegram-bot.controller';
-import { TelegramConfig } from './telegram.config';
+import { TelegramNotifyModule } from './telegram-notify.module';
 import { TelegramShopGuard } from './telegram-shop.guard';
 import { TelegramWebhookController } from './telegram-webhook.controller';
 import { TelegramWebhookService } from './telegram-webhook.service';
-import { TokenCryptoService } from './token-crypto.service';
 
 /** Telegram shop: the store's own bot (docs/telegram-shop/PLAN.md). */
 @Module({
-  imports: [OrderModule, UserModule, RentalModule],
+  imports: [OrderModule, UserModule, RentalModule, TelegramNotifyModule],
   controllers: [
     TelegramBotController,
     TelegramWebhookController,
@@ -26,9 +24,6 @@ import { TokenCryptoService } from './token-crypto.service';
     OnlineOrdersController,
   ],
   providers: [
-    TelegramConfig,
-    TokenCryptoService,
-    TelegramBotClient,
     StoreTelegramBotService,
     TelegramWebhookService,
     TelegramShopGuard,
@@ -37,6 +32,7 @@ import { TokenCryptoService } from './token-crypto.service';
     OnlineOrderService,
   ],
   // Stages 3–4 send requests to the store and answers to customers through these
-  exports: [TelegramBotClient, TokenCryptoService, TelegramConfig],
+  // (the bot client, token crypto and config live in TelegramNotifyModule)
+  exports: [TelegramNotifyModule],
 })
 export class TelegramModule {}

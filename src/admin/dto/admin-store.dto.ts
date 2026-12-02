@@ -138,8 +138,11 @@ export class NewStoreAttributeDto {
   unit?: string;
 }
 
-/** POST /admin/stores — store, first warehouse and a new owner in one go */
-export class CreateAdminStoreDto {
+/**
+ * Everything a new store needs except its owner. POST /admin/stores adds an owner to it;
+ * approving an application (the owner is the applicant) adds nothing.
+ */
+export class NewStoreDetailsDto {
   @Transform(trim)
   @IsString()
   @IsNotEmpty()
@@ -173,10 +176,6 @@ export class CreateAdminStoreDto {
   @IsNotEmpty()
   @MaxLength(120)
   warehouseName!: string;
-
-  @ValidateNested()
-  @Type(() => NewStoreOwnerDto)
-  owner!: NewStoreOwnerDto;
 
   /** Brand names; missing ones are created (brands are global) */
   @IsOptional()
@@ -217,6 +216,16 @@ export class CreateAdminStoreDto {
   @IsBoolean()
   telegramShopEnabled?: boolean;
 }
+
+/** POST /admin/stores — store, first warehouse and a new owner in one go */
+export class CreateAdminStoreDto extends NewStoreDetailsDto {
+  @ValidateNested()
+  @Type(() => NewStoreOwnerDto)
+  owner!: NewStoreOwnerDto;
+}
+
+/** What a new store needs besides its owner (POST /admin/stores, or approving an application) */
+export type NewStoreInput = NewStoreDetailsDto;
 
 /** PATCH /admin/stores/:id — only the fields sent are changed */
 export class UpdateAdminStoreDto {

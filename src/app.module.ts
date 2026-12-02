@@ -19,6 +19,7 @@ import { RentalModule } from './rental/rental.module';
 import { OrderAssistantModule } from './order-assistant/order-assistant.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { TelegramModule } from './telegram/telegram.module';
+import { StoreApplicationModule } from './store-application/store-application.module';
 import { LoggerModule } from 'nestjs-pino';
 @Module({
   imports: [
@@ -74,6 +75,7 @@ import { LoggerModule } from 'nestjs-pino';
     OrderAssistantModule,
     DashboardModule,
     TelegramModule,
+    StoreApplicationModule,
   ],
   providers: [ConfigService],
 })

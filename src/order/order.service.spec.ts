@@ -15,6 +15,7 @@ import {
   CreateOrderPaymentDto,
 } from './dto/create-order.dto';
 import { CreateReturnOrderDto } from './dto/create-return.dto';
+import { OnlineOrderNotifier } from '../telegram/online-order-notifier.service';
 import { OrderService } from './order.service';
 
 const STORE = '11111111-1111-4111-8111-111111111111';
@@ -124,6 +125,7 @@ describe('OrderService', () => {
     warn: jest.fn(),
     error: jest.fn(),
   };
+  const notifier = { orderCancelled: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -159,6 +161,7 @@ describe('OrderService', () => {
         OrderService,
         { provide: PrismaService, useValue: prisma },
         { provide: getLoggerToken(OrderService.name), useValue: logger },
+        { provide: OnlineOrderNotifier, useValue: notifier },
       ],
     }).compile();
 
@@ -1148,6 +1151,28 @@ describe('OrderService', () => {
         cashierId: 'seller-staff',
       });
     });
+
+    it('cancels an unpaid HOLD order and tells the Telegram customer', async () => {
+      prisma.order.findUnique.mockResolvedValue(makeOrder());
+      await service.remove(ORDER, makeUser(StaffRole.OWNER));
+      expect(prisma.order.update).toHaveBeenCalledWith({
+        where: { id: ORDER },
+        data: { status: OrderStatus.CANCELLED },
+      });
+      expect(notifier.orderCancelled).toHaveBeenCalledWith(ORDER);
+    });
+
+    it.each([OrderStatus.COMPLETED, OrderStatus.DEBT, OrderStatus.REFUNDED])(
+      'does not cancel a %s order and tells nobody',
+      async (status) => {
+        prisma.order.findUnique.mockResolvedValue(makeOrder({ status }));
+        await expect(
+          service.remove(ORDER, makeUser(StaffRole.OWNER)),
+        ).rejects.toThrow('Cannot cancel');
+        expect(prisma.order.update).not.toHaveBeenCalled();
+        expect(notifier.orderCancelled).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('getSummary', () => {

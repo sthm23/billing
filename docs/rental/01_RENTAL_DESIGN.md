@@ -279,6 +279,8 @@ enum CashTransactionCategory {
 - Order → CANCELLED, Rental → CANCELLED (`cancelledAt`, `cancelledBy`, `refundAmount`, `cancelReason`), единицы освобождаются.
 - `Order.paidAmount` уменьшается на `refundAmount` (остаётся удержанная сумма); `totalAmount` не меняется. В карточке и списке аренды `dueAmount` отменённой брони = 0.
 - `refundAmount > 0` требует `refundPaymentType` и открытую кассу; при `refundAmount = 0` касса не нужна.
+- Бронь из Telegram-магазина (канал ONLINE): после отмены клиенту уходит сообщение через бота магазина (best effort, причина не передаётся, сбой не отменяет отмену). Бронь из POS — без сообщения (2026-12-01).
+- Залог при отмене автоматически не возвращается: в мобильном приложении только напоминание (предупреждение в листе отмены и подсказка в карточке залога).
 
 ### R10. Штраф
 

@@ -22,6 +22,7 @@ import {
   UserRole,
 } from '@generated/enums';
 import { resolvePaymentCashbox } from '../cashbox/payment-cashbox';
+import { OnlineOrderNotifier } from '../telegram/online-order-notifier.service';
 import { CreateRentalDto, UpdateRentalDto } from './dto/create-rental.dto';
 import {
   CancelRentalDto,
@@ -331,6 +332,7 @@ export class RentalService {
     private readonly prisma: PrismaService,
     private readonly availability: RentalAvailabilityService,
     @InjectPinoLogger(RentalService.name) private readonly logger: PinoLogger,
+    private readonly onlineNotifier: OnlineOrderNotifier,
   ) {}
 
   // ---------------------------------------------------------------- access
@@ -1605,6 +1607,8 @@ export class RentalService {
         { rentalId: id, refund: refund.toString(), cashboxId: cashbox?.id },
         'Rental cancelled',
       );
+      // A Telegram-shop booking: the bot tells the customer (never fails the cancel)
+      await this.onlineNotifier.orderCancelled(rental.orderId);
       return this.findOne(id, user);
     } catch (error: unknown) {
       this.fail(error, { rentalId: id }, 'Failed to cancel rental');

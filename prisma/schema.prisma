@@ -617,7 +617,7 @@ model OnlineOrder {
 }
 
 model OnlineOrderItem {
-  id             String   @id @default(uuid())
+  id             String  @id @default(uuid())
   onlineOrderId  String
   variantId      String
   quantity       Int
@@ -1059,6 +1059,92 @@ enum CollateralType {
 enum CashStatus {
   OPEN
   CLOSED
+}
+
+/// =======================
+/// STORE APPLICATIONS (self-registration of a new store, docs/store-registration/PLAN.md)
+/// =======================
+
+/// A public application for a new store. It creates NO User / Store / Staff: those appear only
+/// when a platform ADMIN approves it (one transaction). Until then nothing here grants access.
+model StoreApplication {
+  id     String                 @id @default(uuid())
+  /// Human number shown as «A-1042» (the sequence is restarted at 1001 by the migration)
+  number Int                    @unique @default(autoincrement())
+  status StoreApplicationStatus @default(PENDING)
+
+  storeName     String
+  businessKind  BusinessKind
+  /// Region code from `uz-regions.ts`
+  city          String
+  address       String
+  /// Taxpayer number, exactly 9 digits
+  inn           String?
+  ownerFullName String
+  /// +998 and 9 digits. One PENDING application per phone (checked in the service)
+  ownerPhone    String
+  /// Requested login of the future owner; the admin may change it on approval
+  login         String
+  /// bcrypt hash of the password chosen by the applicant (never returned by any API)
+  passwordHash  String
+  comment       String?
+
+  /// One-time code of the bot link t.me/<bot>?start=<code> (binds the chat, stage 2)
+  startCode        String    @unique
+  /// sha256 of the secret the applicant's device keeps to read the status
+  statusTokenHash  String
+  /// Chat of the applicant with the platform bot; set by /start <startCode>
+  telegramChatId   String?
+  telegramUsername String?
+  /// ru | uz: language of the applicant's Telegram at /start (language of the decision message)
+  telegramLanguage String?
+  /// The phone was confirmed by the contact shared in the bot
+  phoneVerifiedAt  DateTime?
+
+  rejectReason String?
+  /// Form fields the admin asks to fix (name, address, inn, phone, login, …)
+  rejectFields String[]
+  /// User id of the admin (no FK: users are never deleted)
+  reviewedById String?
+  reviewedAt   DateTime?
+
+  /// Set on approval
+  storeId        String?                 @unique
+  approvedUserId String?
+  userOutcome    ApplicationUserOutcome?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([ownerPhone])
+  @@index([login])
+  @@index([telegramChatId])
+  @@map("store_applications")
+}
+
+enum StoreApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// «Вид бизнеса» of the application form
+enum BusinessKind {
+  CLOTHES
+  TOOLS
+  BUILDING
+  RENTAL
+  FOOD
+  OTHER
+}
+
+/// What approval did with the account of the phone
+enum ApplicationUserOutcome {
+  /// A new User was created
+  CREATED
+  /// A CUSTOMER without login was upgraded to the owner
+  UPGRADED_CUSTOMER
 }
 
 enum UserRole {
